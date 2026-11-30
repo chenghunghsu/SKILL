@@ -29,8 +29,9 @@ Get-ChildItem .\SKILL -Directory | ForEach-Object { Copy-Item -Recurse $_.FullNa
 |---|---|
 | **document-generation** | 生成文檔前先提大綱並等使用者確認，禁止直接生成完整文檔 |
 | **frontend-compilation** | 前端編譯由人執行，AI 只負責分析錯誤、修程式碼，不跑 build/打包 |
-| **test-code-cleanup** | 臨時測試碼執行後立即刪除，絕不提交到 Git |
+| **test-code-cleanup** | 臨時驗證腳本執行後立即刪除、不提交；專案正式測試目錄內的測試保留 |
 | **task-level-check** | 收到開發任務先以 AskUserQuestion 確認任務等級（L1–L4），動態調整工作流程深淺 |
+| **system-development-flow** | 大型系統流程：既有專案盤點、CLAUDE.md 整頓、影響分析、ADR、垂直切片。只在 L4 或盤點時使用。改寫自 `ai-driven-system-development`，已和 superpowers 及本 repo 其他 skill 對齊 |
 
 ## 有在使用、但屬第三方（未收錄，請另行安裝）
 

@@ -126,6 +126,7 @@ options:
 ### L4 執行模式
 - 完整走 superpowers:brainstorming → writing-plans → executing-plans
 - 該寫 spec 就寫，該寫 plan 就寫，該 TDD 就 TDD
+- 涉及新模組、跨模組重大功能、不可逆決策，或專案還沒有 CLAUDE.md 時，加載 `system-development-flow`：補影響分析、ADR、文件體系
 - 套用 CLAUDE.md 的紅藍軍對抗協議
 
 ## When NOT to Ask
