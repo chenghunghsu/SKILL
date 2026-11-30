@@ -1,6 +1,6 @@
 ---
 name: document-generation
-description: 生成文檔時必須先提供大綱並等待使用者確認。禁止直接生成完整文檔。包括文檔標題、章節結構、預計規模和技術細節類型。確保文檔符合使用者需求。
+description: 生成文檔時必須先提供大綱並等待使用者確認。禁止直接生成完整文檔。包括文檔標題、章節結構、預計規模和技術細節類型。確保文檔符合使用者需求。例外：system-development-flow 依其範本產出的專案文件（CLAUDE.md、scope、glossary、ADR 等）不需先給大綱。
 ---
 
 # 文檔生成規則 (Document Generation Rules)
@@ -13,6 +13,8 @@ description: 生成文檔時必須先提供大綱並等待使用者確認。禁�
 - API 文檔
 - 技術規格書
 - 任何結構化文檔
+
+**不適用**：`system-development-flow` 依其範本產出的專案文件，包括 CLAUDE.md、`docs/product/scope.md`、`docs/domain/*`、`docs/architecture/*`、`docs/adr/*`、`docs/roadmap.md`、`docs/runbook/*`。這些文件的範本就是大綱，由 `system-development-flow` 在階段的決策關卡交給使用者確認，不要再另外停下來問大綱。superpowers 產生的 spec／plan 也依其自身流程，不套用本 skill。
 
 ---
 
@@ -91,3 +93,12 @@ description: 生成文檔時必須先提供大綱並等待使用者確認。禁�
 1. **收到文檔需求時**：立即生成大綱，不生成內容
 2. **提供大綱後**：等待使用者明確確認
 3. **使用者確認前**：不執行任何文檔寫入操作
+
+---
+
+## 與全域 CLAUDE.md 意圖偵測的關係
+
+全域 CLAUDE.md 的意圖偵測閘優先於本 skill：
+
+- 指令開頭有 `[sudo]` 或 `[快]` → 不給大綱，直接生成
+- 含執行意圖關鍵字（實作、處理、直接做、馬上做、幫我做、不用計畫、直接改、修一下、套用、執行）→ 不給大綱，直接生成；完成後附上目錄，方便使用者要求調整
