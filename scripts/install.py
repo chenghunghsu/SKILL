@@ -13,7 +13,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime
 
-from render_rules import ROOT, MANIFEST, MARK, ENTRIES, CONFIG, render
+from render_rules import ROOT, MANIFEST, ENTRIES, CONFIG, render
 
 WIN=os.name=='nt'
 LEGACY={
@@ -287,6 +287,7 @@ def apply(home,adopt=False):
             atomic(snap/'complete',b'ok')
         except BaseException:
             restore(home,snap,done,True)
+            (snap/'rolled-back').touch()
             raise
         print('Installed',len(done),'entries. Recovery:',snap)
 

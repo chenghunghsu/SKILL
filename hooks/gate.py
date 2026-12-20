@@ -43,7 +43,7 @@ def update(engine, event, flags):
     name = event['hook_event_name']
     if name == 'UserPromptSubmit':
         prompt = event.get('prompt','')
-        negated = re.search(r'(不要|不用|別|禁止).{0,5}(英文|英語)|繁體中文|繁中',prompt)
+        negated = re.search(r'(不要|不用|別|禁止).{0,5}(英文|英語)|(?:譯成|用|以|改成)(?:繁體中文|繁中)',prompt)
         other = re.search(r'(英文|英語|日文|日語|韓文|法文|德文|簡體|西班牙文)(?:回答|回覆|寫)|(?:用|以|成|使用|寫).{0,4}(?:英|日|韓|法|德|西班牙)(?:文|語)|(?:in|into|use)\s+(?:English|Japanese|German|French|Spanish|Korean)',prompt,re.I)
         return {'foreign': bool(other and not negated)}
     tool = event.get('tool_name','')
@@ -53,7 +53,7 @@ def update(engine, event, flags):
     cmd = data.get('command') or data.get('cmd') or data.get('input') or ''
     if tool in ('Bash','PowerShell','exec_command'):
         cmd=re.sub(r'^&\s+','',cmd.strip())
-        cmd=re.sub(r'^(?:[^\s]+[/\\])+(?=python[\d.]*(?:exe)?\s)', '',cmd,flags=re.I)
+        cmd=re.sub(r'^\S+[/\\](?=python[\d.]*(?:exe)?\s)', '',cmd,flags=re.I)
         if TEST.match(cmd):
             ambiguous = re.search(r'[;&|\r\n]|(?:^|\s)(?:--version|--help|-h|--collect-only|--dry-run|--no-run|--listTests)\b',cmd)
             flags['test'] = 'unknown' if ambiguous or data.get('run_in_background') else test_status(engine,event)

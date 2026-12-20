@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import sys
+import subprocess
 from pathlib import Path
 
 from install import CONFIG, ENTRIES, MANIFEST, ROOT, fingerprint, plan, registrations, require
@@ -32,6 +33,19 @@ def inspect(home,verbose=True):
     require((ROOT/'hooks/gate.py').is_file() and (ROOT/'harness/protocol.md').is_file(),'missing hook files')
     if verbose:
         print('PASS',len(MANIFEST['skills']),'shared skills x 2')
+        if home==Path.home().resolve() and (ROOT/'.git').exists():
+            def git(*args):
+                return subprocess.check_output(['git','--no-optional-locks','-C',str(ROOT),*args],
+                      env=dict(os.environ,GIT_TERMINAL_PROMPT='0',GCM_INTERACTIVE='never'),
+                      timeout=8,stderr=subprocess.DEVNULL).decode().strip()
+            try:
+                current=git('rev-parse','HEAD')
+                dirty=bool(git('status','--porcelain'))
+                print('Git', current[:10], 'local edits' if dirty else 'clean')
+                remote=git('ls-remote','origin','refs/heads/main').split()[0]
+                print('Git main',remote[:10], 'current' if current==remote else 'differs, run sync.py preview')
+            except (subprocess.SubprocessError,OSError,IndexError):
+                print('WARN remote check unavailable, local verification continues')
         for engine in ENTRIES:
             folder=home/('.'+engine)
             if (folder/'AGENTS.override.md').exists():

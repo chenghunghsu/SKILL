@@ -44,6 +44,7 @@
 - `document-generation` 負責文件與格式。人類審閱長篇規劃優先 HTML，進 Git 的文件用 Markdown。簡短回覆直接在對話提供。
 - `ui-design-workflow` 負責介面風格、互動、無障礙及驗證。`git-worktree-workflow` 負責多條同時進行的工作線。
 - 版本、時效、外部 API 或套件用法不明時查核符合安裝版本的官方文件。收到網址先讀原文，追查會影響結論的相關連結，證據足夠即停止。
+- get-api-docs 缺少 chub 時直接查原廠文件，無需安裝新套件。停用遙測且不得傳送專案私有內容。
 - 僅讀取工作所需的記憶與檔案。不得把憑證、遠端主機資訊、私人筆記、正式資料或完整設定推到公開倉庫。
 - 共用工作流程從 Git 來源的 rules、skills 與本機覆寫生成。直接編輯來源，更新前檢查雙端差異，勿直接覆寫產生的全域檔。
 - 個人 SKILL 公開倉庫僅用 repo 層級匿名身分 `anon <anon@users.noreply.github.com>`，不修改全域 Git 身分。

@@ -119,6 +119,10 @@ class Events(unittest.TestCase):
                 self.event('PostToolUse',tool_name='Bash',tool_input={'command':cmd},tool_response={'exit_code':0})
                 self.assertFalse(self.event('Stop').get('decision'))
 
+    def test_translation_target(self):
+        self.event('UserPromptSubmit',prompt='請將繁體中文翻譯成英文')
+        self.assertFalse(self.event('Stop',last_assistant_message='English '*12).get('decision'))
+
     def test_negated_language(self):
         self.event('UserPromptSubmit',prompt='不要用英文回答')
         self.assertEqual(self.event('Stop', last_assistant_message='English '*12).get('decision'),'block')

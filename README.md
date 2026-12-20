@@ -1,43 +1,51 @@
-# Claude Code Skills
+# 個人 AI 開發規則與 Skills
 
-個人使用的 Claude Code 自訂 skills 集合，方便在多台開發機之間同步安裝。
+在 Windows 與 macOS 管理 Codex、Claude Code 的共同開發規則、八個 Skills、三個獨立審查角色及本機驗證提醒。
 
-每個 skill 是一個資料夾，內含一份 `SKILL.md`。Claude Code 啟動時會自動從 `~/.claude/skills/` 載入。
+## 第一次使用
 
-## 安裝
+先讀 [安裝與復原](docs/installation.md)。使用 Python 3.9+（Windows 需 3.12+ 及 Windows PowerShell）、Git 和已安裝的用戶端。
+先檢視來源與變更。從儲存庫根目錄執行，預設只預覽。
 
-把需要的 skill 資料夾複製到 skills 目錄：
-
-- macOS / Linux：`~/.claude/skills/`
-- Windows：`C:\Users\<你的帳號>\.claude\skills\`
-
-```bash
-# 例：安裝全部自製 skill
-git clone https://github.com/chenghunghsu/SKILL.git
-cp -r SKILL/*/ ~/.claude/skills/
-```
+Windows PowerShell
 
 ```powershell
-# Windows PowerShell
-git clone https://github.com/chenghunghsu/SKILL.git
-Get-ChildItem .\SKILL -Directory | ForEach-Object { Copy-Item -Recurse $_.FullName "$env:USERPROFILE\.claude\skills\" }
+.\scripts\setup.ps1
+.\scripts\setup.ps1 -Apply
+python -B scripts/doctor.py
 ```
 
-## 自製 Skills（本 repo 收錄）
+macOS
 
-| Skill | 用途 |
-|---|---|
-| **document-generation** | 生成文檔前先提大綱並等使用者確認，禁止直接生成完整文檔 |
-| **frontend-compilation** | 原生／行動 App（gradle、xcodebuild、flutter、桌面打包）由人編譯；網頁與後端的測試、lint、build 由 AI 自己跑 |
-| **test-code-cleanup** | 臨時驗證腳本執行後立即刪除、不提交；專案正式測試目錄內的測試保留 |
-| **task-level-check** | 收到開發任務先以 AskUserQuestion 確認任務等級（L1–L4），動態調整工作流程深淺 |
-| **system-development-flow** | **主流程**（其他 skill 與它衝突時以它為準）。大型系統流程：既有專案盤點、CLAUDE.md 整頓、影響分析、ADR、垂直切片。只在 L4 或盤點時使用。改寫自 `ai-driven-system-development`，已和 superpowers 及本 repo 其他 skill 對齊 |
+```sh
+sh scripts/setup.sh
+sh scripts/setup.sh --apply
+python3 -B scripts/doctor.py
+```
 
-## 有在使用、但屬第三方（未收錄，請另行安裝）
+已有全域規則的電腦請先備份及整理私人覆寫，再使用安裝文件中的首次遷移選項。
+重新開啟工作階段並在 Codex 的 `/hooks` 確認要信任的 Hook。安裝程式不自動核准任意指令。
 
-下列 skill 不是自製，本 repo 不重製其內容，僅在此記錄以便在新機器上補齊：
+## 日常同步
 
-| Skill | 說明 / 安裝方式 |
-|---|---|
-| **webapp-testing** | Anthropic 官方 skill，用 Playwright 測試本地 web app。從 Anthropic 的 skills 倉庫取得原始檔，放入 `~/.claude/skills/webapp-testing/` |
-| **get-api-docs** | 透過 `chub` CLI 抓取第三方函式庫／API 的即時文件。需先安裝並設定 `chub` 工具後再使用 |
+下列範例在 macOS 使用 `python3`。`doctor.py` 會比對遠端 main，網路無法使用時仍檢查本機。
+在更新前結束正在修改技能的工作階段，核對工作區與遠端差異。
+
+```sh
+python -B scripts/sync.py status
+python -B scripts/sync.py preview
+git diff HEAD origin/main
+python -B scripts/sync.py pull --revision <已審閱的遠端完整SHA>
+```
+
+只接受乾淨 main 與快轉更新。先看過下載的程式及 Hook 才指定版本。遇到分岔先透過獨立分支整合。
+發布前在兩台測試同一版本，整理匿名提交，執行 `python -B scripts/sync.py check` 後，
+使用 `python -B scripts/sync.py publish --revision <已核准的本機完整SHA>`。工具不會替你 git add、commit 或強推。
+內容掃描只能找到已知格式，仍要人工檢視整段提交歷史。
+
+## 維護界線
+
+- 修改 rules、skills、hooks、agents，而非直接覆寫產生的全域檔。重新安裝會依本機設定重新組合。
+- 第三方外掛依 [清單](config/plugins.json) 獨立安裝。既有私人技能及同步目錄由原來的管理者維護。
+- [規則與技能分工](docs/architecture.md) · [疑難排解](docs/troubleshooting.md) · [版本紀錄](CHANGELOG.md)
+- 本機驗證使用 `python -B -m unittest discover -s tests`。標準函式庫即可執行，不需正式資料或模型金鑰。
