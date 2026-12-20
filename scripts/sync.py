@@ -11,9 +11,9 @@ from install import ROOT, require
 
 PUBLIC=re.compile(r'(?:rules|agents|scripts|config|skills|docs|harness|hooks|tests)/[\w./-]+\.(?:md|txt|ps1|py|toml|json|sh)|harness/LICENSE|(?:README|CHANGELOG)\.md|VERSION|\.gitattributes|\.gitignore')
 LEGACY=re.compile(r'(?:document-generation|task-level-check|system-development-flow|test-code-cleanup|frontend-compilation)/SKILL\.md')
-PRIVATE=re.compile(r'(?i)(?:/Users/[\w.-]+/|[A-Z]:[\\/]Users[\\/][\w.-]+[\\/]|'
+PRIVATE=re.compile(r'(?i)(?:/Users/[\w.-][^/\n"]*/|[A-Z]:[\\/]+Users[\\/]+[\w.-][^\\/\n"]*[\\/]|'
                    r'-----BEGIN [A-Z ]*PRIVATE KEY|(?:sk-|ghp_|github_pat_)[\w-]{18,}|'
-                   r'https?://[^/\s]+:[^/\s]+@|(?:password|api_key|access_token)\s*[:=]\s*["\x27][^\s"\x27]{6,}|'
+                   r'https?://[^/\s]+:[^/\s]+@|(?:password|api_key|access_token)["\x27]?\s*[:=]\s*["\x27]?[^\s"\x27]{6,}|'
                    r'\b[\w.-]+@[\w.-]+\.\w{2,}\b)')
 ANON='anon <anon@users.noreply.github.com>'
 
@@ -30,15 +30,18 @@ def clean():
 def check(base,head='HEAD'):
     clean()
     require(re.fullmatch('[0-9a-f]{40}',base),'expected complete base revision')
+    head=git('rev-parse',head)
     git('merge-base','--is-ancestor',base,head)
     for ref in git('rev-list',base+'..'+head).splitlines():
         ident=git('show','-s','--format=%an <%ae>|%cn <%ce>',ref)
         require(ident==ANON+'|'+ANON,'non-anonymous commit '+ref[:10])
-        require(not PRIVATE.search(git('show','-s','--format=%B',ref)),'private metadata')
+        message=git('show','-s','--format=%B',ref)
+        message=re.sub(r'^Co-Authored-By: Claude Opus 5\.5 <noreply@anthropic\.com>$','',message,flags=re.M)
+        require(not PRIVATE.search(message),'private metadata')
         parent=git('rev-parse',ref+'^1')
         paths=git('diff','--no-renames','--name-only','--diff-filter=AMT','-z',parent,ref)
         for name in filter(None,paths.split('\0')):
-            require((PUBLIC.fullmatch(name) or (ref!=git('rev-parse',head) and LEGACY.fullmatch(name)))
+            require((PUBLIC.fullmatch(name) or (ref!=head and LEGACY.fullmatch(name)))
                     and not name.endswith(('settings.json','local.json','.local.md','.local.json')),
                     'unexpected publish path: '+name)
             require(git('ls-tree',ref,'--',name).startswith('100'),'non-regular file: '+name)
@@ -76,16 +79,21 @@ def main():
     print('remote',there,'local',here)
     print('local and remote unique commits:',git('rev-list','--left-right','--count',here+'...'+there))
     print(git('diff','--stat',here,there))
-    if args.action=='preview' or here==there:
+    if args.action=='preview':
         return
     if args.action=='publish':
         require(args.revision==here,'review local revision and specify --revision')
-        check(there)
+        check(there,here)
         test(ROOT)
         clean()
+        require(git('branch','--show-current')=='main' and git('rev-parse','HEAD')==here,'checkout moved')
         git('push','origin',here+':refs/heads/main')
         return
     require(args.revision==there,'review remote revision and specify --revision')
+    if here==there:
+        subprocess.run([sys.executable,'-B','scripts/install.py','--apply'],check=True)
+        subprocess.run([sys.executable,'-B','scripts/doctor.py'],check=True)
+        return
     check(here,there)
     candidate=ROOT.parent/('workflow-review-'+uuid.uuid4().hex)
     git('worktree','add','--detach',str(candidate),there)
@@ -94,7 +102,7 @@ def main():
     finally:
         git('worktree','remove',str(candidate))
     clean()
-    require(git('rev-parse','HEAD')==here,'checkout moved')
+    require(git('branch','--show-current')=='main' and git('rev-parse','HEAD')==here,'checkout moved')
     git('merge','--ff-only',there)
     try:
         subprocess.run([sys.executable,'-B','scripts/install.py','--apply'],check=True)

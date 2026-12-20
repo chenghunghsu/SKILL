@@ -10,6 +10,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Events(unittest.TestCase):
+    def test_late_result_kept_separate(self):
+        self.event('PostToolUse', turn_id='new',tool_name='Edit',tool_input={'file_path':'x.kt'})
+        self.event('PostToolUse', turn_id='old',tool_name='Bash',tool_input={'command':'pytest'},tool_response={'exit_code':0})
+        self.assertEqual(self.event('Stop',turn_id='new').get('decision'),'block')
+
+    def test_subagent_stop(self):
+        self.event('PostToolUse', agent_id='one',tool_name='Edit',tool_input={'file_path':'x.kt'})
+        self.assertEqual(self.event('SubagentStop',agent_id='one').get('decision'),'block')
+
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory()
         self.addCleanup(self.scratch.cleanup)
@@ -95,3 +104,27 @@ class Events(unittest.TestCase):
         self.event('PostToolUse',tool_name='Bash',tool_input={'command':'echo do not store me'})
         for f in Path(self.scratch.name).iterdir():
             self.assertNotIn(b'do not store me', f.read_bytes())
+
+    def test_no_false_check(self):
+        for cmd in ['pytest || true','pytest --version','echo "docs; pytest passed"','pytest &']:
+            with self.subTest(command=cmd):
+                self.patch()
+                self.event('PostToolUse',tool_name='Bash',tool_input={'command':cmd},tool_response={'exit_code':0})
+                self.assertEqual(self.event('Stop').get('decision'),'block')
+
+    def test_python_options(self):
+        for cmd in ['python -B -m unittest discover',r'& .\.venv\Scripts\python.exe -m pytest']:
+            with self.subTest(command=cmd):
+                self.patch()
+                self.event('PostToolUse',tool_name='Bash',tool_input={'command':cmd},tool_response={'exit_code':0})
+                self.assertFalse(self.event('Stop').get('decision'))
+
+    def test_negated_language(self):
+        self.event('UserPromptSubmit',prompt='不要用英文回答')
+        self.assertEqual(self.event('Stop', last_assistant_message='English '*12).get('decision'),'block')
+
+    def test_deferred_test_is_not_a_result(self):
+        self.engine='claude'
+        self.event('PostToolUse',tool_name='Edit',tool_input={'file_path':'a.ts'})
+        self.event('PostToolUse',tool_name='Bash',tool_input={'command':'npm test','run_in_background':True},tool_response={'stdout':''})
+        self.assertEqual(self.event('Stop').get('decision'),'block')

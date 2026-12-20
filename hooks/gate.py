@@ -5,14 +5,13 @@ import os
 import re
 import sys
 import tempfile
-import time
 from contextlib import contextmanager
 from pathlib import Path
 
 CODE = re.compile(r'\.(?:pyw?|[cm]?[jt]sx?|vue|svelte|astro|java|kts?|swift|m[m]?|dart|go|rs|rb|c|cc|cpp|h|hpp|cs|fs|php|sql|sh|ps[1m]|psm1|vbs|scala|exs?|ipynb|html|s?css|lua|r|zig|pl)$',re.I)
 TEST = re.compile(
     r'(?:^|&&|\n|;)\s*(?:[\w]+=\S+\s+)*(?:(?:uv run|poetry run|npx|bunx|env)\s+)?'
-    r'(?:pytest|(?:python[\d.]*|py)(?:\.exe)?\s+(?:-m\s+(?:unittest|pytest)|\S*test\S*\.py)'
+    r'(?:pytest|(?:python[\d.]*|py)(?:\.exe)?\s+(?:-[BEsu]\s+)*(?:-m\s+(?:unittest|pytest)|\S*test\S*\.py)'
     r'|(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?test(?:\:[\w-]+)?|node\s+--test|jest|vitest'
     r'|(?:cargo|go|dotnet|swift|flutter|dart|make|mix|deno)\s+test|rspec|phpunit|ctest|tox|nox'
     r'|(?:\.?[/\\])?(?:mvnw?|gradlew?)(?:\.(?:bat|cmd))?\s+(?:-\S+\s+)*(?::[\w:-]+:)?test\w*)'
@@ -24,6 +23,8 @@ def test_status(engine, event):
     if event['hook_event_name'] == 'PostToolUseFailure':
         return 'failed'
     if isinstance(response, dict):
+        if response.get('backgroundTaskId') or response.get('background_task_id') or response.get('session_id'):
+            return 'unknown'
         if any(response.get(key) for key in ('is_error','isError','interrupted','timed_out','error')):
             return 'failed'
         for key in ('exit_code','exitCode','returncode','status_code'):
@@ -42,14 +43,20 @@ def update(engine, event, flags):
     name = event['hook_event_name']
     if name == 'UserPromptSubmit':
         prompt = event.get('prompt','')
-        return {'foreign': bool(re.search(r'(?:用|以|成|使用|寫|翻譯).{0,5}(?:英文|英語|日文|日語|韓文|法文|簡體|西班牙文)|(?:in|into|use)\s+(?:English|Japanese|French|Spanish|Korean)|翻譯成|translate\b',prompt,re.I))}
+        negated = re.search(r'(不要|不用|別|禁止).{0,5}(英文|英語)|繁體中文|繁中',prompt)
+        other = re.search(r'(英文|英語|日文|日語|韓文|法文|德文|簡體|西班牙文)(?:回答|回覆|寫)|(?:用|以|成|使用|寫).{0,4}(?:英|日|韓|法|德|西班牙)(?:文|語)|(?:in|into|use)\s+(?:English|Japanese|German|French|Spanish|Korean)',prompt,re.I)
+        return {'foreign': bool(other and not negated)}
     tool = event.get('tool_name','')
     data = event.get('tool_input') or {}
     if not isinstance(data,dict):
         data={'command': str(data)}
     cmd = data.get('command') or data.get('cmd') or data.get('input') or ''
-    if tool in ('Bash','PowerShell','exec_command') and TEST.search(cmd):
-        flags['test'] = test_status(engine,event)
+    if tool in ('Bash','PowerShell','exec_command'):
+        cmd=re.sub(r'^&\s+','',cmd.strip())
+        cmd=re.sub(r'^(?:[^\s]+[/\\])+(?=python[\d.]*(?:exe)?\s)', '',cmd,flags=re.I)
+        if TEST.match(cmd):
+            ambiguous = re.search(r'[;&|\r\n]|(?:^|\s)(?:--version|--help|-h|--collect-only|--dry-run|--no-run|--listTests)\b',cmd)
+            flags['test'] = 'unknown' if ambiguous or data.get('run_in_background') else test_status(engine,event)
     if name != 'PostToolUse':
         return flags
     if tool in ('Edit','Write','NotebookEdit','MultiEdit'):
@@ -98,19 +105,19 @@ def handle(engine, event):
     if name == 'SessionStart':
         print((Path(__file__).resolve().parents[1]/'harness/protocol.md').read_text(encoding='utf8'))
         return
-    if name not in ('Stop','PostToolUse','PostToolUseFailure','UserPromptSubmit'):
+    if name not in ('Stop','SubagentStop','PostToolUse','PostToolUseFailure','UserPromptSubmit'):
         return
     directory=Path(os.getenv('AI_VERIFY_DIR',Path.home()/'.ai-workflow'/'events'))
     directory.mkdir(mode=0o700,parents=True,exist_ok=True)
     session=event.get('session_id') or event.get('transcript_path')
     if not session:
         raise ValueError('no session id')
-    key=hashlib.sha256((engine+'|'+session+'|'+str(event.get('agent_id',''))).encode()).hexdigest()
+    key=hashlib.sha256(json.dumps([engine,session,event.get('agent_id'),event.get('turn_id') if engine=='codex' else None]).encode()).hexdigest()
     path=directory/(key+'.json')
     with lock(path.with_suffix('.lock')):
         flags=json.loads(path.read_bytes()) if path.exists() else {}
-        if name=='Stop':
-            finish(event,flags)
+        if name in ('Stop','SubagentStop'):
+            finish(event,dict(flags,foreign=True) if name=='SubagentStop' else flags)
             return
         new=update(engine,event,flags)
         if new:

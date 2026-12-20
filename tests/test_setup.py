@@ -80,3 +80,17 @@ class Install(unittest.TestCase):
         self.run_tool('--apply')
         self.cfg.write_bytes(b'{}')
         self.run_tool(script=ROOT/'scripts/doctor.py',ok=False)
+
+    def test_resume_interrupted_recovery(self):
+        self.run_tool('--apply')
+        self.cfg.write_bytes(self.before)
+        self.run_tool('--apply',script=ROOT/'scripts/rollback.py')
+        self.assertEqual(self.cfg.read_bytes(),self.before)
+
+    def test_conflicting_local_settings_preserved_on_adopt(self):
+        target=self.home/'.claude/CLAUDE.md'
+        target.write_bytes(b'previous')
+        self.run_tool('--apply','--adopt')
+        self.assertEqual(json.loads(self.cfg.read_bytes())['model'],'keep-local')
+        self.run_tool('--apply',script=ROOT/'scripts/rollback.py')
+        self.assertEqual(target.read_bytes(),b'previous')

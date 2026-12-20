@@ -88,12 +88,12 @@ def command(engine):
     parts=[sys.executable,'-B',str(ROOT/'hooks/gate.py'),engine]
     if WIN:
         # Codex and Claude can invoke a shell on Windows. Use forward slashes.
-        return ' '.join('"'+s.replace('\\','/')+'"' if i in (0,2) else s for i,s in enumerate(parts))
+        return ' '.join('"'+s.replace('\\','/')+'"' if ' ' in s or i==2 else s.replace('\\','/') for i,s in enumerate(parts))
     return shlex.join(parts)
 
 
 def registrations(engine):
-    events=['SessionStart','UserPromptSubmit','PostToolUse','Stop']
+    events=['SessionStart','UserPromptSubmit','PostToolUse','Stop','SubagentStop']
     if engine=='claude':
         events.append('PostToolUseFailure')
     for event in events:
@@ -106,7 +106,9 @@ def registrations(engine):
 def with_hooks(home,engine,previous,adopt):
     path=home/CONFIG[engine]
     require(not is_link(path),'settings link needs manual review')
-    doc=json.loads(path.read_bytes()) if path.is_file() else {}
+    raw=path.read_bytes() if path.is_file() else None
+    original='file:'+hashlib.sha256(raw).hexdigest() if raw is not None else None
+    doc=json.loads(raw) if raw is not None else {}
     hooks=doc.setdefault('hooks',{})
     obsolete={command(engine)}
     if previous:
@@ -124,7 +126,7 @@ def with_hooks(home,engine,previous,adopt):
             if other:
                 kept.append(dict(g,hooks=other))
         hooks[name]=kept+[group]
-    return encoded(doc)
+    return encoded(doc), original
 
 
 def checked(home,rel):
@@ -140,9 +142,10 @@ def plan(home,adopt=False):
     prev=json.loads(state.read_bytes()) if state.is_file() else {}
     old=prev.get('files',{})
     changes={}
-    def add(rel,data,kind='file'):
+    def add(rel,data,kind='file',expected=...):
         p=checked(home,rel)
         before=fingerprint(p)
+        require(expected is ... or before==expected,'concurrent change to '+rel)
         after=('file:'+hashlib.sha256(data).hexdigest() if kind=='file'
                else ('link:'+str(data) if kind=='link' else None))
         if before==after:
@@ -173,7 +176,8 @@ def plan(home,adopt=False):
             data=(ROOT/'agents'/eng/filename).read_bytes()
             add(file_rel,data)
             required[file_rel]='file:'+hashlib.sha256(data).hexdigest()
-        add(CONFIG[eng],with_hooks(home,eng,prev.get('commands',{}).get(eng),adopt))
+        settings, original=with_hooks(home,eng,prev.get('commands',{}).get(eng),adopt)
+        add(CONFIG[eng],settings,expected=original)
 
     for name in MANIFEST['skills']:
         dest=ROOT/'skills'/name
@@ -205,20 +209,28 @@ def exclusive(home):
     directory=home/'.ai-workflow'
     require(not is_link(directory),'unexpected workflow link')
     directory.mkdir(mode=0o700,exist_ok=True)
-    lock=directory/'install.lock'
-    with lock.open('x') as f:
-        f.write(str(os.getpid()))
-    try:
+    for sub in ('install.lock','transactions'):
+        require(not is_link(directory/sub),'unexpected link '+sub)
+    with (directory/'install.lock').open('a+b') as f:
+        if WIN:
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+        else:
+            import fcntl
+            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
         yield
-    finally:
-        lock.unlink(missing_ok=True)
 
 
 def restore(home,snapshot,rows,force_partial=False):
     for row in rows:
         path=checked(home,row['rel'])
-        if not force_partial:
-            require(fingerprint(path)==row['after'],'changed since install: '+row['rel'])
+        allowed=[row['before'],row['after']]
+        if force_partial or (row['before'] or '').startswith('link:'):
+            allowed.append(None)
+        require(fingerprint(path) in allowed,'changed since install: '+row['rel'])
+        if (row['before'] or '').startswith('link:') and not force_partial:
+            require((path.parent/row['before'][5:]).is_dir(),'restore previous Git checkout first: '+row['rel'])
         if row['before'] and row['before'].startswith('file:'):
             require(fingerprint(snapshot/row['rel'])==row['before'],'backup mismatch')
     for row in reversed(rows):
@@ -232,7 +244,10 @@ def restore(home,snapshot,rows,force_partial=False):
         else:
             remove_single(p)
             if before:
-                set_link(p,before[5:])
+                if WIN and row.get('was_symlink'):
+                    p.symlink_to(before[5:],target_is_directory=True)
+                else:
+                    set_link(p,before[5:])
         require(fingerprint(p)==before,'restore failed '+row['rel'])
 
 
@@ -251,7 +266,7 @@ def apply(home,adopt=False):
             if before and before.startswith('file:'):
                 atomic(snap/rel,p.read_bytes())
                 require(fingerprint(snap/rel)==before,'changed during backup')
-            entries.append(dict(rel=rel,before=before,after=after))
+            entries.append(dict(rel=rel,before=before,after=after,was_symlink=p.is_symlink()))
         atomic(snap/'changes.json',encoded(entries))
         done=[]
         try:
