@@ -1,0 +1,23 @@
+{
+  "superpowers": {
+    "tested": "7.0.2",
+    "source": "https://github.com/obra/superpowers"
+  },
+  "frontend-design": {
+    "optional": true
+  },
+  "context7": {
+    "optional": true
+  },
+  "pro-web-studio": {
+    "optional": true
+  },
+  "get-api-docs": {
+    "cli": "chub",
+    "fallback": "vendor documentation"
+  },
+  "webapp-testing": {
+    "source": "https://github.com/anthropics/skills/tree/main/skills/webapp-testing",
+    "optional": true
+  }
+}

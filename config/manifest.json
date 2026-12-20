@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "skills": [
+    "task-level-check",
+    "system-development-flow",
+    "document-generation",
+    "frontend-compilation",
+    "test-code-cleanup",
+    "git-worktree-workflow",
+    "adversarial-review",
+    "ui-design-workflow"
+  ],
+  "agents": [
+    "skeptic",
+    "red-team",
+    "simplifier"
+  ],
+  "external": [
+    "webapp-testing",
+    "get-api-docs"
+  ]
+}
