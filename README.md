@@ -1,6 +1,8 @@
 # 個人 AI 開發規則與 Skills
 
-在 Windows 與 macOS 管理 Codex、Claude Code 的共同開發規則、八個 Skills、三個獨立審查角色及本機驗證提醒。
+在 Windows 與 macOS 管理 Codex、Claude Code 的共同開發規則、九個 Skills、三個獨立審查角色及本機驗證提醒。
+
+用 Codex 的 `$rae` 或 Claude Code 的 `/rae` 評估官方 API、SDK 與匯出方案，或唯讀審查既有客戶端。此技能不需安裝 Reverse API Engineer，也不會啟動它。詳見 [rae](skills/rae/SKILL.md)。
 
 ## 第一次使用
 

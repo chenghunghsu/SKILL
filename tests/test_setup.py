@@ -41,13 +41,16 @@ class Install(unittest.TestCase):
         self.assertEqual(len(doc['hooks']['Stop']),2)
         self.assertIn('local-only',str(doc['hooks']))
         for client in ('.agents','.claude'):
-            for name in ('adversarial-review','system-development-flow','test-code-cleanup'):
+            for name in ('adversarial-review','system-development-flow','test-code-cleanup','rae'):
                 p=self.home/client/'skills'/name/'SKILL.md'
                 self.assertTrue(p.samefile(ROOT/'skills'/name/'SKILL.md'))
         self.run_tool(script=ROOT/'scripts/doctor.py')
         self.run_tool('--apply',script=ROOT/'scripts/rollback.py')
         self.assertEqual(self.cfg.read_bytes(),self.before)
         self.assertFalse((self.home/'.codex/AGENTS.md').exists())
+        for client in ('.agents','.claude'):
+            self.assertFalse(os.path.lexists(self.home/client/'skills/rae'))
+        self.assertTrue((ROOT/'skills/rae/SKILL.md').is_file())
 
     def test_conflicting_skill_never_replaced(self):
         conflict=self.home/'.agents/skills/test-code-cleanup/SKILL.md'
