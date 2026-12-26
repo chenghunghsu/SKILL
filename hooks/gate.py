@@ -22,7 +22,7 @@ SUCCESS = re.compile(r'^\s*(?:OK|PASS|BUILD SUCCESSFUL|test result: ok)\b|\b[1-9
 UNITTEST_OK = re.compile(
     r'^Ran [1-9]\d* tests? in \d+(?:\.\d+)?s\r?\n(?:\r?\n)?OK'
     r'(?: \((?:skipped=\d+(?:, expected failures=\d+)?|expected failures=\d+)\))?[ \t]*\r?$',re.M)
-SCORE = re.compile(r'^((?:codex|claude) (?:decisions|filesystem)): (\d+)/(\d+)[ \t]*\r?$',re.M)
+SCORE = re.compile(r'^((?:codex|claude) (?:decisions|filesystem)|WORKFLOW VERIFIED): (\d+)/(\d+)[ \t]*\r?$',re.M)
 BEHAVIOR_ERROR = re.compile(
     r'^(?:Unexpected (?:choices|or missing case IDs):|(?:claude|codex) CLI exit [1-9]\d*'
     r'|Read-only review failed|Authorized edit failed)', re.M)
@@ -32,7 +32,8 @@ CHAIN = re.compile(
     r'\{\s*exit\s+\$LASTEXITCODE\s*;?\s*\}\s*[;\n]',re.I)
 TEST = re.compile(
     r'(?:^|&&|\n|;)\s*(?:[\w]+=\S+\s+)*(?:(?:uv run|poetry run|npx|bunx|env)\s+)?'
-    r'(?:pytest|(?:python[\d.]*|py)(?:\.exe)?\s+(?:-[BEsu]\s+)*(?:-m\s+(?:(?P<unittest>unittest)|pytest)|\S*test\S*\.py)'
+    r'(?:pytest|(?:python[\d.]*|py)(?:\.exe)?\s+(?:-[BEsu]\s+)*(?:-m\s+(?:(?P<unittest>unittest)|pytest)'
+    r'|(?:\S*[/\\])?scripts[/\\](?P<workflow>test_workflow|run_and_monitor)\.py|\S*test\S*\.py)'
     r'|(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?test(?:\:[\w-]+)?|node\s+--test|jest|vitest'
     r'|(?:cargo|go|dotnet|swift|flutter|dart|make|mix|deno)\s+test|rspec|phpunit|ctest|tox|nox'
     r'|(?:\.?[/\\])?(?:mvnw?|gradlew?)(?:\.(?:bat|cmd))?\s+(?:-\S+\s+)*(?::[\w:-]+:)?test\w*)'
@@ -41,6 +42,9 @@ TEST = re.compile(
 
 def test_steps(command):
     """Return the expected summaries in order. None marks an unsafe or unknown step."""
+    # Claude may prepend a literal directory change. Keep it in the retry key.
+    command = re.sub(r'''^cd[ \t]+(?!["']?~)(?:"[\w .:/\\~-]+"|'[\w .:/\\~-]+'|[\w.:/\\~-]+)[ \t]*&&[ \t]*''',
+                     '', command, count=1)
     parts = CHAIN.split(command.replace('\r\n','\n'))
     steps = []
     for part in parts:
@@ -56,6 +60,9 @@ def test_steps(command):
             steps.append(None)
         elif match['unittest']:
             steps.append('unittest')
+        elif match['workflow']:
+            run = match['workflow'].lower() == 'run_and_monitor' or '--run' in part[match.end():].split()
+            steps.append('WORKFLOW VERIFIED' if run else 'preflight')
         elif match[0].replace('\\','/').endswith('tests/check_behavior.py'):
             args = part[match.end():].split()
             if args and args[0] in ('codex','claude') and args[1:] in ([],['--files']):
@@ -79,7 +86,10 @@ def test_status(engine, event, steps):
             return 'failed'
         code = next((response[k] for k in ('exit_code','exitCode','returncode','status_code')
                      if response.get(k) is not None), None)
-        output = '\n'.join(str(response.get(k,'') or '') for k in ('stdout','stderr','output'))
+        stderr = str(response.get('stderr') or '')
+        if engine == 'claude':
+            stderr = re.sub(r'^Shell cwd was reset to [^\r\n]+\s*\Z', '', stderr, flags=re.M)
+        output = '\n'.join((str(response.get('stdout') or ''), stderr, str(response.get('output') or '')))
     elif isinstance(response, str):
         match = re.search(r'^(?:Process exited with code|Exit code:)\s*(-?\d+)\b',response[:512],re.M)
         code = match[1] if match else None
@@ -90,11 +100,17 @@ def test_status(engine, event, steps):
     if (code is not None and str(code) != '0') or FAILURE.search(output):
         return 'failed'
     scores = [m for m in SCORE.finditer(output) if m[1] in steps]
-    if any(step not in (None, 'other', 'unittest') for step in steps) and BEHAVIOR_ERROR.search(output):
+    if ('WORKFLOW VERIFIED' in steps or 'preflight' in steps) and re.search(r'^WORKFLOW FAILED:',output,re.M):
+        return 'failed'
+    if any(step and step.startswith(('codex ', 'claude ')) for step in steps) and BEHAVIOR_ERROR.search(output):
         return 'failed'
     if any(m[2] != m[3] for m in scores):
         return 'failed'
     if None in steps or INCOMPLETE.search(output) or any(not m[3].strip('0') for m in scores):
+        return 'unknown'
+    if 'preflight' in steps:
+        if steps == ['preflight'] and re.search(r'^PREFLIGHT ONLY: [1-9]\d* nodes, no job submitted\Z',output,re.M):
+            return 'preflight'
         return 'unknown'
     # A client can send only the last chunk. Its summary must identify the last
     # step. Repeated identical summary formats need distinct completion lines.
@@ -121,8 +137,10 @@ def record_test(flags, event, data, command, result):
     failed = set(flags.get('failed_checks',[]))
     if result == 'failed':
         failed.add(key)
-    elif result == 'passed':
+    elif result in ('passed', 'preflight'):
         failed.discard(key)
+    if result == 'preflight':
+        result = 'unknown'
     flags['failed_checks'] = sorted(failed)
     flags['test'] = 'failed' if failed else result
 

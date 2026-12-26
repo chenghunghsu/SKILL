@@ -275,6 +275,67 @@ class Events(unittest.TestCase):
         self.check_run('pytest',{'exit_code':0})
         self.assertEqual(self.event('Stop'),{})
 
+    def test_workstation_requires_a_complete_run_and_all_outputs(self):
+        check = 'python -B scripts/test_workflow.py sample.json'
+        run = check+' --run'
+        for self.engine in ('claude', 'codex'):
+            for command, out in [(check, 'PREFLIGHT ONLY: 2 nodes'),
+                                 (run, 'SUBMITTED: pending'),
+                                 (run, 'WORKFLOW VERIFIED: 0/0'),
+                                 (run, 'WORKFLOW VERIFIED: 1/2'),
+                                 (run, 'WORKFLOW FAILED: empty output'),
+                                 (run, 'WORKFLOW VERIFIED: 1/1\nworking')]:
+                with self.subTest(engine=self.engine, command=command, output=out):
+                    self.event('UserPromptSubmit', prompt='驗收')
+                    self.edit('app.py')
+                    self.check_run(command, {'exit_code':0, 'stdout':out})
+                    self.assertEqual(self.event('Stop').get('decision'), 'block')
+            for command in (run, 'python scripts/run_and_monitor.py sample.json'):
+                self.event('UserPromptSubmit', prompt='驗收')
+                self.edit('app.py')
+                self.check_run(command, 'WORKFLOW FAILED: output missing')
+                self.check_run('pytest', {'exit_code':0})
+                self.assertIn('失敗', self.event('Stop').get('reason',''))
+                self.check_run(command, 'WORKFLOW VERIFIED: 2/2\r\n')
+                self.assertEqual(self.event('Stop'), {})
+
+    def test_workstation_literal_cd_keeps_directory_in_failure_key(self):
+        cmd = r'cd "E:\VERIFY~1\AI Tools" && python -B scripts/test_workflow.py verify/sample.json --run'
+        for self.engine in ('claude','codex'):
+            self.edit('app.py')
+            self.check_run(cmd, 'WORKFLOW FAILED: missing image')
+            self.check_run(cmd.replace('AI Tools', 'other'), 'WORKFLOW VERIFIED: 1/1')
+            self.assertIn('失敗', self.event('Stop').get('reason',''))
+            self.check_run(cmd, 'WORKFLOW VERIFIED: 1/1')
+            self.assertEqual(self.event('Stop'), {})
+            for prefix in ('cd "$HOME" && ', 'cd project; ', 'cd dir || ', 'echo cd folder && '):
+                self.edit('app.py')
+                self.check_run(prefix+cmd.split(' && ')[1], 'WORKFLOW VERIFIED: 1/1')
+                self.assertEqual(self.event('Stop').get('decision'), 'block')
+
+    def test_workstation_preflight_retry_resolves_only_its_own_failure(self):
+        check = 'python -B scripts/test_workflow.py sample.json'
+        self.edit('app.py')
+        self.check_run(check, 'WORKFLOW FAILED: node missing')
+        self.check_run('pytest', {'exit_code':0})
+        self.assertIn('失敗', self.event('Stop').get('reason',''))
+        self.check_run(check, 'PREFLIGHT ONLY: 5 nodes, no job submitted')
+        self.assertIn('不明', self.event('Stop').get('reason',''))
+        self.check_run(check+' --run', 'WORKFLOW VERIFIED: 2/2')
+        self.assertEqual(self.event('Stop'), {})
+
+    def test_workstation_claude_directory_notice_is_not_test_output(self):
+        self.engine = 'claude'
+        cmd = r'cd "C:\TEMP~1\project" && python -B scripts/test_workflow.py x.json'
+        reset = r'Shell cwd was reset to C:\TEMP~1\project'
+        self.edit('app.py')
+        self.check_run(cmd+' --run', {'stdout':'WORKFLOW VERIFIED: 2/2\r\n', 'stderr':reset})
+        self.assertEqual(self.event('Stop'), {})
+        for extra in ('waiting for output', 'WORKFLOW FAILED: corrupt'):
+            self.edit('app.py')
+            self.check_run(cmd+' --run', {'stdout':'WORKFLOW VERIFIED: 2/2', 'stderr':extra+'\n'+reset})
+            self.assertEqual(self.event('Stop').get('decision'), 'block')
+
     def test_compound_guarded_powershell_keeps_the_completed_verdict(self):
         cmd = ('python.exe -B tests/check_behavior.py codex\n'
                'if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}\n'
