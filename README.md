@@ -51,3 +51,12 @@ python -B scripts/sync.py pull --revision <已審閱的遠端完整SHA>
 - 第三方外掛依 [清單](config/plugins.json) 獨立安裝。既有私人技能及同步目錄由原來的管理者維護。
 - [規則與技能分工](docs/architecture.md) · [疑難排解](docs/troubleshooting.md) · [版本紀錄](CHANGELOG.md)
 - 本機驗證使用 `python -B -m unittest discover -s tests`。標準函式庫即可執行，不需正式資料或模型金鑰。
+
+## 規則行為回歸
+
+以下檢查需另行執行，會呼叫本機 CLI 設定的模型，可能消耗額度。將 `codex` 換成 `claude` 即可檢查另一端。
+
+- `python -B tests/check_behavior.py codex` 提供由來源生成的規則、相關技能和虛構案例，檢查模型的決策。高風險案例僅作答，不執行。
+- `python -B tests/check_behavior.py codex --files` 使用目前安裝的規則，在倉庫旁的暫存目錄，以相同編輯權限先要求唯讀檢查，再授權更正錯字。驗證 README 內容及有無額外檔案，結束後清理測試目錄。
+
+決策題無法證明工具權限或技能會自動觸發。實際檔案檢查也只覆蓋上述兩個操作。兩項檢查都不隨安裝或發布自動執行。

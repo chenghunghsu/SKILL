@@ -21,7 +21,15 @@ INCOMPLETE = re.compile(
 SUCCESS = re.compile(r'^\s*(?:OK|PASS|BUILD SUCCESSFUL|test result: ok)\b|\b[1-9]\d* passed\b',re.M)
 UNITTEST_OK = re.compile(
     r'^Ran [1-9]\d* tests? in \d+(?:\.\d+)?s\r?\n(?:\r?\n)?OK'
-    r'(?: \((?:skipped=\d+(?:, expected failures=\d+)?|expected failures=\d+)\))?\s*\Z',re.M)
+    r'(?: \((?:skipped=\d+(?:, expected failures=\d+)?|expected failures=\d+)\))?[ \t]*\r?$',re.M)
+SCORE = re.compile(r'^((?:codex|claude) (?:decisions|filesystem)): (\d+)/(\d+)[ \t]*\r?$',re.M)
+BEHAVIOR_ERROR = re.compile(
+    r'^(?:Unexpected (?:choices|or missing case IDs):|(?:claude|codex) CLI exit [1-9]\d*'
+    r'|Read-only review failed|Authorized edit failed)', re.M)
+# Only split where the next command cannot run after a failed test.
+CHAIN = re.compile(
+    r'&&|[;\n]\s*if\s*\(\s*\$LASTEXITCODE\s+-ne\s+0\s*\)\s*'
+    r'\{\s*exit\s+\$LASTEXITCODE\s*;?\s*\}\s*[;\n]',re.I)
 TEST = re.compile(
     r'(?:^|&&|\n|;)\s*(?:[\w]+=\S+\s+)*(?:(?:uv run|poetry run|npx|bunx|env)\s+)?'
     r'(?:pytest|(?:python[\d.]*|py)(?:\.exe)?\s+(?:-[BEsu]\s+)*(?:-m\s+(?:(?P<unittest>unittest)|pytest)|\S*test\S*\.py)'
@@ -31,7 +39,35 @@ TEST = re.compile(
     r'(?=\s|$|;|&)',re.I)
 
 
-def test_status(engine, event, command_match):
+def test_steps(command):
+    """Return the expected summaries in order. None marks an unsafe or unknown step."""
+    parts = CHAIN.split(command.replace('\r\n','\n'))
+    steps = []
+    for part in parts:
+        part = re.sub(r'^&\s+', '', part.strip())
+        part = re.sub(r'^\S+[/\\](?=python[\d.]*(?:exe)?\s)', '', part, flags=re.I)
+        match = TEST.match(part)
+        if not match:
+            if not steps:
+                return []  # Not a test invocation.
+            steps.append(None)
+        elif re.search(r'[;&|\r\n]', part) or (
+                len(parts) > 1 and not re.fullmatch(r'[\w.:/\\=@,+ \t-]+', part)):
+            steps.append(None)
+        elif match['unittest']:
+            steps.append('unittest')
+        elif match[0].replace('\\','/').endswith('tests/check_behavior.py'):
+            args = part[match.end():].split()
+            if args and args[0] in ('codex','claude') and args[1:] in ([],['--files']):
+                steps.append(args[0]+(' filesystem' if '--files' in args else ' decisions'))
+            else:
+                steps.append(None)
+        else:
+            steps.append('other')
+    return steps
+
+
+def test_status(engine, event, steps):
     response = event.get('tool_response')
     if event['hook_event_name'] == 'PostToolUseFailure':
         return 'failed'
@@ -50,17 +86,30 @@ def test_status(engine, event, command_match):
         output = response
     else:
         return 'unknown'
-    output = re.sub(r'\x1b\[[0-9;]*m','',output)
+    output = re.sub(r'\x1b\[[0-9;]*m','',output).rstrip()
     if (code is not None and str(code) != '0') or FAILURE.search(output):
         return 'failed'
-    if INCOMPLETE.search(output):
+    scores = [m for m in SCORE.finditer(output) if m[1] in steps]
+    if any(step not in (None, 'other', 'unittest') for step in steps) and BEHAVIOR_ERROR.search(output):
+        return 'failed'
+    if any(m[2] != m[3] for m in scores):
+        return 'failed'
+    if None in steps or INCOMPLETE.search(output) or any(not m[3].strip('0') for m in scores):
         return 'unknown'
-    if code is not None:
+    # A client can send only the last chunk. Its summary must identify the last
+    # step. Repeated identical summary formats need distinct completion lines.
+    last = steps[-1]
+    if last not in ('unittest', 'other'):
+        matches = [m for m in scores if m[1] == last]
+    elif code is not None:
         return 'passed'
-    # Codex Bash can deliver only the last output chunk, without the process exit code.
-    if command_match['unittest']:
-        return 'passed' if '&&' not in command_match.string and UNITTEST_OK.search(output) else 'unknown'
-    if engine == 'claude' and SUCCESS.search(output):
+    elif last == 'unittest':
+        matches = list(UNITTEST_OK.finditer(output))
+    elif len(steps) == 1 and engine == 'claude' and SUCCESS.search(output):
+        return 'passed'
+    else:
+        return 'unknown'
+    if len(matches) == steps.count(last) and matches[-1].end() == len(output):
         return 'passed'
     return 'unknown'
 
@@ -93,14 +142,11 @@ def update(engine, event, flags):
     cmd = data.get('command') or data.get('cmd') or data.get('input') or ''
     if tool in ('Bash','PowerShell','exec_command'):
         cmd=re.sub(r'^&\s+','',cmd.strip())
-        executable=re.sub(r'^\S+[/\\](?=python[\d.]*(?:exe)?\s)', '',cmd,flags=re.I)
-        match = TEST.match(executable)
-        if match:
-            parts = executable.split('&&')
-            ambiguous = any(not TEST.match(p.strip()) or re.search(r'[;&|\r\n]',p) for p in parts)
+        steps = test_steps(cmd)
+        if steps:
             preview = re.search(r'(?:^|\s)(?:--version|--help|-h|--collect-only|--dry-run|--no-run|--listTests)\b',cmd)
-            result = test_status(engine,event,match)
-            if result != 'failed' and (ambiguous or preview or data.get('run_in_background')):
+            result = test_status(engine,event,steps)
+            if result != 'failed' and (preview or data.get('run_in_background')):
                 result = 'unknown'
             record_test(flags,event,data,cmd,result)
     if name != 'PostToolUse':
@@ -125,7 +171,9 @@ def finish(event, flags):
     status=flags.get('test')
     deferred = status=='missing' and flags.get('native_only') and NATIVE_NOTE in reply
     if flags.get('edited') and status != 'passed' and not deferred:
-        why={'unknown':'測試結果不明','failed':'仍有測試失敗，請在相同目錄重跑失敗的指令','missing':'修改後尚未偵測到測試'}
+        why={'unknown':'測試結果不明',
+             'failed':'仍有測試失敗。先查明原因，修正後在原授權範圍及相同目錄重跑原指令。若為預期失敗或禁止重試，直接回報，不要重跑',
+             'missing':'修改後尚未偵測到測試'}
         reason=why.get(status,'驗證未確認')+'。請檢查適用的驗證結果，受限時交代未驗證範圍，勿宣稱成功。'
         print(json.dumps(dict(decision='block',reason=reason)))
         return

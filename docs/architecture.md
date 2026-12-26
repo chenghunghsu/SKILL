@@ -37,7 +37,11 @@ SessionStart 注入簡短的 [Fable 協議](../harness/SOURCE.md)。UserPromptSu
 PostToolUse 記錄已知編輯和測試事件。Claude 同時使用 PostToolUseFailure。Stop 與 SubagentStop 最多提示一次。
 狀態目錄 `~/.ai-workflow/events` 使用雜湊檔名，只保存布林值、測試狀態與未解決失敗的雜湊。每輪以事件提供的工作目錄和指令配對，原指令在同一目錄成功重跑才解除該項失敗。換參數、換測試或改檔均不抵銷。新一輪提示重新計算，不記錄原始指令、輸出或對話。
 
-退出碼為零時仍檢查常見失敗、零案例與僅入列訊號。Codex 的 Bash 事件有時只含最後一段輸出，沒有退出碼。兩端執行單一 `python -m unittest` 指令時，若缺少退出碼，須在輸出結尾看到 `Ran N tests in …s` 和 `OK` 的完整摘要，且 N 大於零。單獨的 `OK`、仍在執行或截斷的摘要都不能證明通過。失敗訊號優先。
+退出碼為零時仍檢查常見失敗、零案例與僅入列訊號。Codex 的 Bash 事件有時只含最後一段輸出，沒有退出碼。`python -m unittest` 缺少退出碼時，須在輸出結尾看到 `Ran N tests in …s` 和 `OK` 的完整摘要，且 N 大於零。失敗訊號優先。
+
+多項測試用 `&&` 串接，或在 PowerShell 各段之間獨立放一行 `if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}`，確保失敗就停止。單純換行或分號可能掩蓋前段失敗，Hook 會保守提醒。重跑時沿用同一目錄與整串指令。
+
+只收到尾段時，摘要必須能對應最後一項。`tests/check_behavior.py` 依用戶端和模式比對 `decisions` 或 `filesystem` 分數，非零滿分才通過。若同一串有多項使用相同摘要格式且無退出碼，須看到相應數量的完整摘要。無法辨別時分開執行並核對結果。
 
 只有原生檔變更且已說明原生驗證例外時，免除缺測提醒，失敗或結果不明仍提醒。語言提示不阻止結束。
 Shell 間接寫檔、複合指令及未知工具格式可能漏判或出現保守提醒。Hook 無法證明測試涵蓋範圍或最終成果，仍應檢查實際結果。

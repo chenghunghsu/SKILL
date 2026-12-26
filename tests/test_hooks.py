@@ -275,6 +275,97 @@ class Events(unittest.TestCase):
         self.check_run('pytest',{'exit_code':0})
         self.assertEqual(self.event('Stop'),{})
 
+    def test_compound_guarded_powershell_keeps_the_completed_verdict(self):
+        cmd = ('python.exe -B tests/check_behavior.py codex\n'
+               'if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}\n'
+               'python.exe -B tests/check_behavior.py codex --files')
+        last = 'codex filesystem: 2/2\r\n'
+        self.edit('app.py')
+        self.check_run('python -B -m unittest discover -s tests', 'Ran 58 tests in 31.923s\n\nOK\n')
+        self.assertEqual(self.event('Stop'), {})
+        self.check_run(cmd, last)
+        self.assertEqual(self.event('Stop'), {})
+        # A guarded command is evidence in its own right, even without an earlier pass.
+        self.edit('app.py')
+        self.event('PostToolUse', tool_name='exec_command',
+                   tool_input={'cmd':cmd.replace('\n','\r\n')},
+                   tool_response={'output':'codex decisions: 26/26\r\n'+last})
+        self.assertEqual(self.event('Stop'), {})
+
+    def test_compound_honors_guarded_exit_codes_and_unittest_results(self):
+        guard = '; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; '
+        ok = 'Ran 1 test in 0.001s\n\nOK\n'
+        for self.engine in ('claude','codex'):
+            with self.subTest(engine=self.engine):
+                self.edit('app.py')
+                self.check_run('pytest backend'+guard+'npm test', {'exit_code':0})
+                self.assertEqual(self.event('Stop'), {})
+                self.edit('app.py')
+                self.check_run('python -m unittest a && python -m unittest b',
+                               {'stderr':ok+ok} if self.engine=='claude' else ok+ok)
+                self.assertEqual(self.event('Stop'), {})
+
+    def test_compound_partial_score_stays_failed_until_exact_retry(self):
+        for self.engine in ('claude','codex'):
+            cmd = 'python -B tests/check_behavior.py '+self.engine
+            chain = cmd+' && '+cmd+' --files'
+            last = self.engine+' filesystem: 2/2\n'
+            full = self.engine+' decisions: 26/26\n'+last
+            with self.subTest(engine=self.engine):
+                self.edit('app.py')
+                self.check_run(chain,{'exit_code':0,'stdout':full.replace('26/26','24/26')})
+                self.check_run('npm test',{'exit_code':0})
+                self.check_run(chain, full, cwd='/other')
+                self.assertIn('失敗',self.event('Stop').get('reason',''))
+                self.check_run(chain, {'stdout':full} if self.engine=='claude' else full)
+                self.assertEqual(self.event('Stop'), {})
+                self.edit('app.py')
+                self.check_run(cmd, self.engine+' decisions: 24/26\nUnexpected choices: design, start\n')
+                self.assertIn('失敗',self.event('Stop').get('reason',''))
+                self.check_run(cmd, self.engine+' decisions: 26/26\n')
+                self.assertEqual(self.event('Stop'), {})
+
+    def test_compound_incomplete_or_wrong_summary_cannot_pass(self):
+        a = 'python -B tests/check_behavior.py codex'
+        b = a+' --files'
+        unit = 'python -m unittest'
+        ok = 'Ran 1 test in 0.001s\n\nOK\n'
+        for self.engine in ('claude','codex'):
+            for cmd, output in [(a+' && '+b,'codex decisions: 26/26'),
+                                (a+' && '+b,'claude filesystem: 2/2'),
+                                (a+' && '+b,'codex filesystem: 0/0'),
+                                (a+' && '+b,'codex filesystem: 2/2\nstill running'),
+                                (unit+' a && '+unit+' b',ok),
+                                (unit+' && npm test',ok),
+                                ('pytest && npm test','1 passed in 0.3s')]:
+                with self.subTest(engine=self.engine, cmd=cmd, output=output):
+                    self.event('UserPromptSubmit',prompt='檢查')
+                    self.edit('app.py')
+                    self.check_run(cmd,{'stdout':output})
+                    self.assertEqual(self.event('Stop').get('decision'),'block')
+
+    def test_compound_masking_and_unguarded_sequences_are_not_evidence(self):
+        for separator in ('\n','; ',' || ', ' | ', ' && echo ok && ',
+                          '\nif ($LASTEXITCODE -ne 0) {exit 0}\n',
+                          '\nif ($LASTEXITCODE -eq 0) {exit $LASTEXITCODE}\n',
+                          ' # && ', ' && pytest --help && '):
+            with self.subTest(separator=separator):
+                self.edit('app.py')
+                self.check_run('pytest'+separator+'npm test',{'exit_code':0})
+                self.assertEqual(self.event('Stop').get('decision'),'block')
+
+    def test_compound_behavior_scores_are_scoped_to_the_runner(self):
+        self.edit('app.py')
+        self.check_run('pytest && npm test', {'exit_code':0,'stdout':'codex decisions: 24/26\n2 passed'})
+        self.assertEqual(self.event('Stop'), {})
+        runner = 'python -B tests/check_behavior.py codex'
+        cmd = runner+' && '+runner+' --files'
+        self.check_run(cmd, 'Unexpected choices: start, design\n')
+        self.check_run('pytest',{'exit_code':0})
+        self.assertIn('失敗', self.event('Stop').get('reason',''))
+        self.check_run(cmd, 'codex filesystem: 2/2\n')
+        self.assertEqual(self.event('Stop'), {})
+
     def test_compound_failures_survive_an_unrelated_success(self):
         for self.engine in ('claude','codex'):
             with self.subTest(engine=self.engine):
