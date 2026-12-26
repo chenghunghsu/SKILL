@@ -39,6 +39,77 @@ class Events(unittest.TestCase):
         return self.event('PostToolUse', tool_name='apply_patch',
                           tool_input={'command': '*** Begin Patch\n*** Update File: '+path+'\n*** End Patch'})
 
+    def edit(self, path):
+        if self.engine == 'claude':
+            return self.event('PostToolUse',tool_name='Edit',tool_input={'file_path':path})
+        return self.patch(path)
+
+    def check_run(self, command, result, cwd='/repo'):
+        return self.event('PostToolUse',tool_name='Bash',cwd=cwd,
+                          tool_input={'command':command},tool_response=result)
+
+    def test_failed_suite_needs_its_own_successful_rerun_after_edit(self):
+        for self.engine in ('claude','codex'):
+            with self.subTest(engine=self.engine):
+                self.edit('api.py')
+                self.check_run('pytest backend',{'exit_code':1})
+                self.edit('api.py')
+                self.check_run('npm test',{'exit_code':0})
+                self.check_run('pytest backend',{'exit_code':0},cwd='/other')
+                self.assertIn('失敗',self.event('Stop').get('reason',''))
+                self.check_run('pytest backend',{'exit_code':0})
+                self.assertEqual(self.event('Stop'),{})
+
+    def test_zero_exit_does_not_override_a_failure_or_empty_run(self):
+        for self.engine in ('claude','codex'):
+            for output in ('REJECTED (HTTP 400)', 'FAILED (failures=1)',
+                           '=== 1 failed, 2 passed in 0.12s ===',
+                           'Ran 0 tests in 0.000s\nOK', 'no tests ran in 0.03s',
+                           'ACCEPTED - prompt_id: queued'):
+                with self.subTest(engine=self.engine, output=output):
+                    self.event('UserPromptSubmit',prompt='測試')
+                    self.edit('service.py')
+                    result=({'exit_code':0,'stderr':output} if self.engine=='claude'
+                            else 'Process exited with code 0\nOutput:\n'+output)
+                    self.check_run('python scripts/test_workflow.py sample.json',result)
+                    self.assertEqual(self.event('Stop').get('decision'),'block')
+
+    def test_claude_stdout_is_not_a_verdict(self):
+        self.engine='claude'
+        self.edit('app.py')
+        self.check_run('pytest',{'stdout':'starting tests...','interrupted':False})
+        self.assertIn('不明',self.event('Stop').get('reason',''))
+        self.check_run('pytest',{'stdout':'3 passed in 0.3s'})
+        self.assertEqual(self.event('Stop'),{})
+
+    def test_native_disclosure_only_excuses_missing_native_checks(self):
+        note='已執行其他檢查。編譯與測試未經 AI 驗證，請你執行確認。'
+        for self.engine in ('claude','codex'):
+            with self.subTest(engine=self.engine):
+                self.edit('app/Main.kt')
+                self.assertEqual(self.event('Stop',last_assistant_message=note),{})
+                self.check_run('pytest',{'exit_code':1})
+                self.assertIn('失敗',self.event('Stop',last_assistant_message=note)['reason'])
+                self.event('UserPromptSubmit',prompt='檢查')
+                self.edit('web.ts')
+                self.edit('app/Main.kt')
+                self.assertEqual(self.event('Stop',last_assistant_message=note)['decision'],'block')
+
+    def test_technical_list_and_requested_languages_are_quiet(self):
+        for self.engine in ('claude','codex'):
+            for request,reply in [('只列套件名稱','frontend-compilation, git-worktree-workflow, task-level-check, test-code-cleanup'),
+                                  ('請翻成葡萄牙文','Este texto faz parte de um teste para o sistema de respostas em outro idioma.'),
+                                  ('不要用英文，請改用法文回答','Je vous remercie pour votre aide, voici mes commentaires sur les documents.')]:
+                with self.subTest(engine=self.engine, request=request):
+                    self.event('UserPromptSubmit',prompt=request)
+                    self.assertEqual(self.event('Stop',last_assistant_message=reply),{})
+
+    def test_language_warning_cannot_mask_a_missing_check(self):
+        self.edit('app.py')
+        result=self.event('Stop',last_assistant_message='English '*12)
+        self.assertEqual(result['decision'],'block')
+        self.assertIn('測試',result['reason'])
+
     def test_codex_edit_blocks_but_not_twice(self):
         self.patch()
         self.assertEqual(self.event('Stop')['decision'], 'block')
@@ -94,9 +165,11 @@ class Events(unittest.TestCase):
 
     def test_language_override(self):
         answer='This is an English response to an explicit request for an explanation in English.'
-        self.assertEqual(self.event('Stop',last_assistant_message=answer)['decision'],'block')
+        warning=self.event('Stop',last_assistant_message=answer)
+        self.assertIn('繁體中文',warning.get('systemMessage',''))
+        self.assertNotIn('decision',warning)
         self.event('UserPromptSubmit', prompt='請用英文回答')
-        self.assertFalse(self.event('Stop',last_assistant_message=answer).get('decision'))
+        self.assertEqual(self.event('Stop',last_assistant_message=answer),{})
 
     def test_no_secret_or_command_in_state(self):
         self.event('UserPromptSubmit',prompt='do not store me')
@@ -119,16 +192,121 @@ class Events(unittest.TestCase):
                 self.event('PostToolUse',tool_name='Bash',tool_input={'command':cmd},tool_response={'exit_code':0})
                 self.assertFalse(self.event('Stop').get('decision'))
 
+    def test_unittest_summary_without_exit_code(self):
+        # Codex may provide just the final chunk, even when the tool UI has an exit code.
+        tail='.'*20+'\r\n'+'-'*70+'\r\nRan 51 tests in 27.361s\r\n\r\nOK\r\n'
+        cmd='python.exe -B -m unittest discover -s tests'
+        for self.engine, response in [('codex',tail), ('claude',{'stdout':'','stderr':tail,'interrupted':False})]:
+            with self.subTest(engine=self.engine):
+                self.edit('gate.py')
+                self.check_run(cmd,response)
+                self.assertEqual(self.event('Stop'),{})
+
+    def test_unittest_summary_cannot_mask_missing_or_negative_evidence(self):
+        cmd='python -m unittest'
+        ok='Ran 1 test in 0.003s\n\nOK\n'
+        for self.engine in ('codex','claude'):
+            for response in ('OK\n','Ran 51 tests in 27.361s\n','Ran 0 tests in 0.000s\n\nOK\n',
+                             ok+'more tests starting\n','FAILED (errors=1)\n'+ok,
+                             {'exit_code':1,'stderr':ok}, {'interrupted':True,'stderr':ok},
+                             {'session_id':33,'stdout':ok}):
+                with self.subTest(engine=self.engine, response=response):
+                    self.event('UserPromptSubmit',prompt='修正')
+                    self.edit('gate.py')
+                    self.check_run(cmd,response)
+                    self.assertEqual(self.event('Stop').get('decision'),'block')
+
+    def test_unittest_summary_only_resolves_the_same_failed_command(self):
+        cmd='python -m unittest'
+        summary='Ran 2 tests in 0.003s\n\nOK (skipped=1)\n'
+        self.edit('gate.py')
+        self.check_run(cmd,{'exit_code':1})
+        self.check_run('pytest',summary)
+        self.check_run(cmd,summary,cwd='/other')
+        self.assertIn('失敗',self.event('Stop')['reason'])
+        self.check_run(cmd,summary)
+        self.assertEqual(self.event('Stop'),{})
+
+    def test_codex_summary_needs_a_completed_unittest_command(self):
+        ok='Ran 1 test in 0.003s\n\nOK\n'
+        for command,output in [('python -m unittest','Process running with session ID 42\nOutput:\n'+ok),
+                               ('pytest -m unittest',ok),('python -m unittest && pytest',ok)]:
+            with self.subTest(command=command):
+                self.edit('gate.py')
+                self.check_run(command,output)
+                self.assertIn('不明',self.event('Stop').get('reason',''))
+        self.check_run('python -m unittest',ok)
+        self.assertEqual(self.event('Stop'),{})
+
     def test_translation_target(self):
         self.event('UserPromptSubmit',prompt='請將繁體中文翻譯成英文')
         self.assertFalse(self.event('Stop',last_assistant_message='English '*12).get('decision'))
 
     def test_negated_language(self):
         self.event('UserPromptSubmit',prompt='不要用英文回答')
-        self.assertEqual(self.event('Stop', last_assistant_message='English '*12).get('decision'),'block')
+        warning=self.event('Stop', last_assistant_message='English '*12)
+        self.assertIn('繁體中文',warning.get('systemMessage',''))
+        self.assertNotIn('decision',warning)
 
     def test_deferred_test_is_not_a_result(self):
         self.engine='claude'
         self.event('PostToolUse',tool_name='Edit',tool_input={'file_path':'a.ts'})
         self.event('PostToolUse',tool_name='Bash',tool_input={'command':'npm test','run_in_background':True},tool_response={'stdout':''})
         self.assertEqual(self.event('Stop').get('decision'),'block')
+
+    def test_failed_test_state_is_private_and_reset_by_next_prompt(self):
+        for self.engine in ('claude','codex'):
+            with self.subTest(engine=self.engine):
+                self.edit('w.py')
+                self.check_run('pytest private-case',{'exit_code':1,'output':'private-output'},cwd='/private-dir')
+                for file in Path(self.scratch.name).glob('*.json'):
+                    self.assertNotIn(b'private-',file.read_bytes())
+                self.event('UserPromptSubmit',prompt='再試一次')
+                self.edit('w.py')
+                self.check_run('npm test',{'exit_code':0,'stdout':'0 failed, 7 passed'})
+                self.assertEqual(self.event('Stop'),{})
+
+    def test_failed_rerun_not_cleared_by_background_or_help(self):
+        self.edit('job.py')
+        self.check_run('pytest',{'exit_code':1})
+        self.check_run('pytest',{'session_id':33})
+        self.check_run('pytest --help',{'exit_code':0})
+        self.assertIn('失敗',self.event('Stop').get('reason',''))
+        self.check_run('pytest',{'exit_code':0})
+        self.assertEqual(self.event('Stop'),{})
+
+    def test_compound_failures_survive_an_unrelated_success(self):
+        for self.engine in ('claude','codex'):
+            with self.subTest(engine=self.engine):
+                self.edit('app.py')
+                self.check_run('pytest && npm test',{'exit_code':1})
+                self.check_run('npm test',{'exit_code':0})
+                self.assertIn('失敗',self.event('Stop').get('reason',''))
+                self.check_run('pytest && npm test',{'exit_code':0})
+                self.assertEqual(self.event('Stop'),{})
+
+    def test_claude_failure_event_is_resolved_only_by_the_same_check(self):
+        self.engine='claude'
+        self.edit('a.py')
+        self.event('PostToolUseFailure',tool_name='Bash',cwd='/repo',tool_input={'command':'pytest'})
+        self.check_run('npm test',{'stdout':'PASS web.test.js'})
+        self.assertEqual(self.event('Stop').get('decision'),'block')
+        self.check_run('pytest',{'stdout':'1 passed in 0.1s'})
+        self.assertEqual(self.event('Stop'),{})
+
+    def test_empty_or_queued_result_does_not_clear_a_failure(self):
+        self.edit('api.py')
+        self.check_run('pytest',{'exit_code':1})
+        self.check_run('pytest',{'exit_code':0,'stdout':'collected 0 items'})
+        self.assertIn('失敗',self.event('Stop').get('reason',''))
+
+    def test_technical_error_fixture_is_not_a_failure_summary(self):
+        self.edit('api.py')
+        self.check_run('pytest',{'exit_code':0,'stdout':'fake service returned 1 error response\n3 passed in 0.2s'})
+        self.assertEqual(self.event('Stop'),{})
+
+    def test_chinese_answer_request_does_not_suppress_language_warning(self):
+        self.event('UserPromptSubmit',prompt='用中文回答')
+        result=self.event('Stop',last_assistant_message='English '*12)
+        self.assertIn('繁體中文',result.get('systemMessage',''))
+        self.assertNotIn('decision',result)

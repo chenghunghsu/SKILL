@@ -6,7 +6,7 @@ description: >-
   when: starting a feature/task that will run alongside other active work; more than one session
   shares a repo and branch-switching, lost changes, or commits landing on the wrong branch occur;
   the user mentions "another session", parallel work, or isolating work. Not for finishing a
-  feature — that is superpowers:finishing-a-development-branch. Key fact: creating a branch
+  feature. Key fact: creating a branch
   does NOT isolate concurrent sessions (one working directory has one HEAD) — a worktree does.
 ---
 
@@ -45,8 +45,9 @@ Do all of that feature's work inside `../<repo>-<feature>`.
 
 ## Finishing
 
-Finishing a worktree branch (tests, merge or PR, cleanup) is not covered here: use
-superpowers:finishing-a-development-branch, and commit, merge or push only when the user asks.
+For integration options, consult superpowers:finishing-a-development-branch if useful.
+Follow the user's authorization and project rules for commits, merges, pushes and cleanup.
+Plugin defaults do not authorize changing .gitignore or creating a worktree.
 
 ## Quick reference
 
@@ -54,6 +55,6 @@ superpowers:finishing-a-development-branch, and commit, merge or push only when 
 |---|---|
 | History isolation / clean merge | a branch |
 | Two sessions working at the SAME time | one worktree each |
-| Finish a feature | superpowers:finishing-a-development-branch |
+| Finish a feature | Follow the approved integration plan |
 | List worktrees | `git worktree list` |
 | Branch "already checked out" error | it's live in another worktree — work there, or pick a different branch |

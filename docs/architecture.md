@@ -4,6 +4,8 @@
 Codex 讀 `~/.codex/AGENTS.md` 與 `~/.agents/skills`。Claude 讀 `~/.claude/CLAUDE.md` 與 `~/.claude/skills`。
 兩端的技能連結指向同一棵 Git 工作樹。修改會即時影響兩個工具，開發新版本請先用不同工作目錄。
 
+任務分級、批准範圍和驗收由共用規則與自訂技能決定。Superpowers 提供可選的方法，沿用既有成果。即使外掛列出後續步驟，也不能自行增加交付物、委派或 Git 操作。
+
 | Skill | 職責 |
 |---|---|
 | task-level-check | 依完整語義區分唯讀和 L1–L4 |
@@ -33,5 +35,9 @@ Codex 讀 `~/.codex/AGENTS.md` 與 `~/.agents/skills`。Claude 讀 `~/.claude/CL
 [Claude 事件](https://code.claude.com/docs/en/hooks) 與 [Codex 事件](https://learn.chatgpt.com/docs/hooks) 分別註冊在原生 JSON，保留無關設定。
 SessionStart 注入簡短的 [Fable 協議](../harness/SOURCE.md)。UserPromptSubmit 更新本輪語言偏好。
 PostToolUse 記錄已知編輯和測試事件。Claude 同時使用 PostToolUseFailure。Stop 與 SubagentStop 最多提示一次。
-狀態目錄 `~/.ai-workflow/events` 只存工作階段雜湊檔名、布林值與測試狀態，不儲存原始指令及對話。
-Shell 間接寫檔、複合指令及未知工具格式可能漏判或出現保守提醒。測試退出碼不能取代對實際結果的判斷。
+狀態目錄 `~/.ai-workflow/events` 使用雜湊檔名，只保存布林值、測試狀態與未解決失敗的雜湊。每輪以事件提供的工作目錄和指令配對，原指令在同一目錄成功重跑才解除該項失敗。換參數、換測試或改檔均不抵銷。新一輪提示重新計算，不記錄原始指令、輸出或對話。
+
+退出碼為零時仍檢查常見失敗、零案例與僅入列訊號。Codex 的 Bash 事件有時只含最後一段輸出，沒有退出碼。兩端執行單一 `python -m unittest` 指令時，若缺少退出碼，須在輸出結尾看到 `Ran N tests in …s` 和 `OK` 的完整摘要，且 N 大於零。單獨的 `OK`、仍在執行或截斷的摘要都不能證明通過。失敗訊號優先。
+
+只有原生檔變更且已說明原生驗證例外時，免除缺測提醒，失敗或結果不明仍提醒。語言提示不阻止結束。
+Shell 間接寫檔、複合指令及未知工具格式可能漏判或出現保守提醒。Hook 無法證明測試涵蓋範圍或最終成果，仍應檢查實際結果。
