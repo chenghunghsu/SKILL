@@ -10,6 +10,69 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Events(unittest.TestCase):
+    def test_review_summary_requires_both_stages_matching_runner_mode_and_counts(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('gate', ROOT/'hooks/gate.py')
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        def status(cmd, output, **extra):
+            event = dict(hook_event_name='PostToolUse', tool_response=dict(stdout=output, **extra))
+            return gate.test_status(self.engine, event, gate.test_steps(cmd))
+        cmd = 'python.exe -B tests/check_review.py claude'
+        decisions = 'claude decisions 8/8\n'
+        last = 'PASS claude reviewers 3/3 (excerpts)'
+        full = decisions + 'skeptic UNVERIFIED unknown\nred-team BLOCK high\nsimplifier SUGGESTION low\n' + last
+        files = full.replace('excerpts', 'files')
+        for self.engine in ('claude','codex'):
+            with self.subTest(client=self.engine):
+                self.assertEqual(status(cmd, full), 'passed')
+                self.assertEqual(status(cmd.replace('/', '\\')+' --files', files), 'passed')
+                self.assertEqual(status(cmd, full, exit_code=1), 'failed')
+                self.assertEqual(status(cmd, full, session_id=9), 'unknown')
+                self.assertEqual(status(cmd, full, timed_out=True), 'failed')
+                for output in ('', decisions, last, files, full.replace('claude','codex'), full+'\nmore',
+                               full.replace('3/3','2/2'), full.replace('8/8','0/0'), full+'\n'+full,
+                               full.replace('8/8','1/1'), 'PASS', 'claude decisions: 34/34'):
+                    with self.subTest(output=output[-40:]):
+                        self.assertEqual(status(cmd, output, exit_code=0), 'unknown')
+                for output in (full.replace('8/8','7/8'), full.replace('3/3','1/3'),
+                               'REVIEW FAILED: timeout\n'+full, 'Incorrect decisions [2]\n'+full):
+                    self.assertEqual(status(cmd, output, exit_code=0), 'failed')
+                self.assertEqual(status(cmd+' --bad', full, exit_code=0), 'unknown')
+                self.assertEqual(status(cmd.replace('claude','--files claude'), files), 'passed')
+                self.assertEqual(status(cmd.replace('tests/', ''), last, exit_code=0), 'unknown')
+                self.assertEqual(status(cmd, 'REVIEW FAILED: error\n'+full), 'failed')
+                probe = 'python -B tests/check_permissions.py codex'
+                self.assertEqual(status(probe, 'codex permissions: 12/12'), 'passed')
+                self.assertEqual(status(probe, 'codex permissions: 11/12', exit_code=0), 'failed')
+                self.assertEqual(status(probe, 'codex permissions: 1/1', exit_code=0), 'unknown')
+                self.assertEqual(status(probe, 'claude permissions: 12/12', exit_code=0), 'unknown')
+                self.assertEqual(status(cmd.replace('claude','codex')+' --files', files, exit_code=0), 'unknown')
+                self.assertEqual(status(cmd+' && '+cmd, full), 'unknown')
+                self.assertEqual(status(cmd+' && '+cmd, full+'\n'+full), 'passed')
+                self.assertEqual(status(cmd+' && '+cmd+' --files', full+'\n'+files), 'passed')
+                self.assertEqual(status(cmd+' && '+cmd+' --files', full.replace('8/8','7/8')+'\n'+files), 'failed')
+                self.assertEqual(status(cmd+' && python -m unittest', full.replace('3/3','1/3')+
+                                        '\nRan 1 test in 0.001s\n\nOK'), 'failed')
+                rounds = 'python -B tests/check_behavior.py claude --rounds 2'
+                self.assertEqual(status(rounds, 'claude decisions (2 rounds): 68/68'), 'passed')
+                self.assertEqual(status(rounds, 'claude decisions (2 rounds): 67/68'), 'failed')
+                self.assertEqual(status(rounds, 'claude decisions (2 rounds): 34/34', exit_code=0), 'unknown')
+                self.assertEqual(status(rounds, 'claude decisions: 34/34', exit_code=0), 'unknown')
+
+    def test_review_failure_is_cleared_only_by_matching_complete_rerun(self):
+        for self.engine in ('claude','codex'):
+            with self.subTest(client=self.engine):
+                cmd = 'python -B tests/check_review.py '+self.engine
+                output = self.engine+' decisions 8/8\nPASS '+self.engine+' reviewers 3/3 (excerpts)'
+                self.edit('api.py')
+                self.check_run(cmd, {'stdout':output.replace('3/3','2/3')})
+                self.check_run(cmd, {'exit_code':0})
+                self.check_run(cmd, output, cwd='/other')
+                self.assertIn('失敗', self.event('Stop').get('reason',''))
+                self.check_run(cmd, {'stdout': output})
+                self.assertEqual(self.event('Stop'), {})
+
     def test_late_result_kept_separate(self):
         self.event('PostToolUse', turn_id='new',tool_name='Edit',tool_input={'file_path':'x.kt'})
         self.event('PostToolUse', turn_id='old',tool_name='Bash',tool_input={'command':'pytest'},tool_response={'exit_code':0})

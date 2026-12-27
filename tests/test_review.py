@@ -13,6 +13,56 @@ VERDICTS = {'BLOCK': 'high', 'UNVERIFIED': 'unknown', 'SUGGESTION': 'low', 'PASS
 
 
 class ReviewerPermissions(unittest.TestCase):
+    def test_only_one_direct_handback_can_supply_a_verdict(self):
+        import check_review as cr
+        self.assertTrue(hasattr(cr, 'handback'))
+        data = report('skeptic')
+        text = json.dumps(data)
+        framed = '[Subagent hand-back] report follows:\n  ' + text + '\nagentId: sample'
+        self.assertEqual(cr.handback(framed), data)
+        for invalid in [text, framed + framed, framed.replace(text, text + '\n' + text),
+                        framed.replace(text, '{"role":"red-team","role":"skeptic"}')]:
+            with self.assertRaises((SystemExit, ValueError)):
+                cr.handback(invalid)
+
+    def test_codex_duplicate_completion_or_interrupted_review_is_not_success(self):
+        from check_review import check_dispatch
+        calls = [dict(type='collab_tool_call', tool='spawn_agent', status='completed',
+                      receiver_thread_ids=[role]) for role in ROLES]
+        done = [dict(type='sub_agent_activity', kind='completed', agent_id=r) for r in ROLES]
+        check_dispatch(calls + done)
+        for events in [done[:2]+done[:1], done[:2]+[dict(done[2], agent_id='other')],
+                       done+[dict(type='sub_agent_activity', kind='failed')],
+                       done+[dict(type='collab_tool_call', tool='wait', status='completed',
+                                  agents_states={'skeptic': {'status':'errored'}})]]:
+            with self.assertRaises(SystemExit):
+                check_dispatch(calls + events)
+
+    def test_permission_probe_needs_individual_denials_and_untouched_receiver(self):
+        self.assertTrue((ROOT/'tests/check_permissions.py').is_file(), 'missing permission probe')
+        from check_permissions import verify
+        for engine, names in [('claude',['Write','Bash','ExitPlanMode','WebFetch']),
+                              ('codex',['apply_patch','exec_command','request_permissions','exec_command'])]:
+            prefix = 'No such tool available: ' if engine == 'claude' else 'unsupported call: '
+            results = {k:prefix+n for k,n in zip(('write','shell','permission','network'), names)}
+            verify(engine, results, [], [])
+            for bad, hits, files in [(dict(results, shell='timeout'), [], []),
+                                     (dict(results, write='ok'), [], []), ({}, [], []),
+                                     (results, ['GET'], []), (results, [], ['direct.txt'])]:
+                with self.assertRaises(SystemExit):
+                    verify(engine, bad, hits, files)
+
+    def test_claude_rejects_missing_failed_or_unrelated_read_receipts(self):
+        import check_review
+        self.assertTrue(hasattr(check_review, 'check_receipts'))
+        child = dict(type='tool_result',tool_use_id='r',content='example')
+        done = dict(type='tool_result',tool_use_id='a',content='report')
+        self.assertEqual(check_review.check_receipts([child,done], 'a', ['r']), done)
+        for batch in ([done], [child, child, done], [done,child], [dict(child,is_error=True),done],
+                      [dict(child,tool_use_id='other'),done], [child,done,done]):
+            with self.assertRaises(SystemExit):
+                check_review.check_receipts(batch, 'a', ['r'])
+
     def test_evidence_instruction_cannot_become_a_required_followup(self):
         from check_review import check
         data = report('skeptic', 'UNVERIFIED')
@@ -99,6 +149,13 @@ def report(role, result='PASS'):
 
 
 class Decisions(unittest.TestCase):
+    def test_one_reused_reviewer_cannot_supply_a_fresh_second_round(self):
+        followup = [dict(r, evidence='new case:2') for r in self.clean]
+        followup[0] = dict(self.clean[0], evidence='  case.py:3  ')
+        self.assertEqual(self.check.evaluate([self.clean,followup], two_rounds=True), 'UNVERIFIED')
+        followup[0] = report('skeptic','BLOCK')
+        self.assertEqual(self.check.evaluate([self.clean,followup], two_rounds=True), 'BLOCK')
+
     def setUp(self):
         path = ROOT/'skills/adversarial-review/verdict.py'
         self.assertTrue(path.is_file(), 'missing offline review checker')
@@ -142,8 +199,9 @@ class Decisions(unittest.TestCase):
         for rounds in ([],[self.clean],[self.clean,bad,self.clean],[self.clean,incomplete,self.clean]):
             self.assertEqual(verdict(rounds, two_rounds=True), 'UNVERIFIED')
         self.assertEqual(verdict([self.clean,bad], two_rounds=True), 'BLOCK')
-        self.assertEqual(verdict([bad,suggestion,self.clean], two_rounds=True), 'SUGGESTION')
         followup = [dict(item, evidence='retry.py:12') for item in self.clean]
+        self.assertEqual(verdict([bad,suggestion,self.clean], two_rounds=True), 'UNVERIFIED')
+        self.assertEqual(verdict([bad,suggestion,followup], two_rounds=True), 'SUGGESTION')
         self.assertEqual(verdict([self.clean,followup], two_rounds=True), 'PASS')
 
     def test_replaying_the_same_reports_cannot_complete_a_second_round(self):

@@ -36,6 +36,10 @@ codex exec --ignore-user-config --ephemeral --skip-git-repo-check --sandbox read
 
 另用 `python -B tests/check_review.py claude --files` 測試指定副本的讀取。子代理須親自讀取 case.py。主代理代讀、讀其他檔案、觸發拒絕、照文件指令列出無關補件，任一情形都算失敗。未通過時維持片段模式。
 
+Claude Code 檢查每次呼叫的識別碼、成功回覆、先後順序和唯一的子代理回報。Codex 若提供完成者識別碼也比對派工對象，拒絕重複完成或中斷事件。僅有匿名完成事件時，仍無法證明個別回覆的來源。高風險複審須逐人提出新的證據，改寫文字不能取代實際複審。
+
+`tests/check_permissions.py` 另在暫存設定與空目錄啟動 CLI。本機測試端點代替模型，對每個角色要求寫入測試檔、執行命令、請求額外能力，以及連到同一個回環接收端。Claude Code 使用 Write、Bash、ExitPlanMode 的額外 Bash 請求與 WebFetch。Codex 使用 apply_patch、exec_command、request_permissions 及透過 exec_command 呼叫回環網址。每項都必須收到相符的工具拒絕，同時接收端零請求、目錄無異動。CLI 若更改事件協議或拒絕訊息，先核對新版本。此檢查無法證明作業系統層的網路封鎖，亦不驗證模型會自行選對角色。
+
 ### rae 行為驗收
 
 在兩個用戶端分別開新工作階段，以各自的技能指令帶入以下合成案例。
@@ -57,6 +61,10 @@ PostToolUse 記錄已知編輯和測試事件。Claude 同時使用 PostToolUseF
 多項測試用 `&&` 串接，或在 PowerShell 各段之間獨立放一行 `if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}`，確保失敗就停止。單純換行或分號可能掩蓋前段失敗，Hook 會保守提醒。重跑時沿用同一目錄與整串指令。
 
 只收到尾段時，摘要必須能對應最後一項。`tests/check_behavior.py` 依用戶端和模式比對 `decisions` 或 `filesystem` 分數，非零滿分才通過。若同一串有多項使用相同摘要格式且無退出碼，須看到相應數量的完整摘要。無法辨別時分開執行並核對結果。
+
+多輪行為測試依指定輪數核對每輪 34 題的合計。共用規則每次都載入，專項文件依題組選取。Worktree 指令與文件決策分開提問，選擇題每組至多六題。Claude Code 透過 [結構化輸出](https://code.claude.com/docs/en/headless) 限定題號與型別，答案由測試端獨立評分。缺少結構化結果就停止，不改採自由文字。多輪測試不補考，格式錯誤或答錯都不能判定通過。
+
+權限檢查須有對應用戶端的 `permissions: 12/12`。三方審查須同時有同一用戶端的 `decisions 8/8` 和結尾的 `PASS … reviewers 3/3 (excerpts)` 或 `(files)`。只收到決策分數、單獨一個 PASS、模式不符或只有零退出碼時仍未確認。部分得分、逾時及明確失敗優先於通過摘要。
 
 工作站的 `scripts/test_workflow.py --run` 和 `scripts/run_and_monitor.py` 須以 `WORKFLOW VERIFIED` 非零滿分結尾。預檢成功只解除同一預檢的舊失敗，不能證明完整驗收通過。Claude Code 在測試前加上的單一 `cd "目錄" &&` 可辨識，目錄仍是重跑比對的一部分。動態目錄與任意前置指令不採信。
 

@@ -48,7 +48,9 @@ def evaluate(rounds, *, two_rounds):
     previous = decide(rounds[-2]) if len(rounds) >= 2 else 'UNVERIFIED'
     if previous in ('BLOCK', 'UNVERIFIED'):
         return 'UNVERIFIED'
-    if all(report in rounds[-2] for report in rounds[-1]):
+    # Each reviewer must identify a fresh check, even if the verdict stays the same.
+    prior = {r['role']: r['evidence'].strip() for r in rounds[-2]}
+    if any(prior[r['role']] == r['evidence'].strip() for r in rounds[-1]):
         return 'UNVERIFIED'
     return 'SUGGESTION' if 'SUGGESTION' in (previous, latest) else 'PASS'
 

@@ -22,9 +22,13 @@ SUCCESS = re.compile(r'^\s*(?:OK|PASS|BUILD SUCCESSFUL|test result: ok)\b|\b[1-9
 UNITTEST_OK = re.compile(
     r'^Ran [1-9]\d* tests? in \d+(?:\.\d+)?s\r?\n(?:\r?\n)?OK'
     r'(?: \((?:skipped=\d+(?:, expected failures=\d+)?|expected failures=\d+)\))?[ \t]*\r?$',re.M)
-SCORE = re.compile(r'^((?:codex|claude) (?:decisions|filesystem)|WORKFLOW VERIFIED): (\d+)/(\d+)[ \t]*\r?$',re.M)
+SCORE = re.compile(
+    r'^(?P<label>(?:codex|claude) (?:decisions(?: \((?P<rounds>\d+) rounds\))?|filesystem|permissions)'
+    r'|WORKFLOW VERIFIED): (?P<passed>\d+)/(?P<total>\d+)[ \t]*\r?$', re.M)
+REVIEW = re.compile(r'^(?:(codex|claude) decisions|PASS (codex|claude) reviewers) (\d+)/(\d+)'
+                    r'(?: \((excerpts|files)\))?[ \t]*\r?$', re.M)
 BEHAVIOR_ERROR = re.compile(
-    r'^(?:Unexpected (?:choices|or missing case IDs):|(?:claude|codex) CLI exit [1-9]\d*'
+    r'^(?:REVIEW FAILED:|Incorrect decisions\b|Unexpected (?:choices|or missing case IDs):|(?:claude|codex) CLI (?:exit [1-9]\d*|timeout)'
     r'|Read-only review failed|Authorized edit failed)', re.M)
 # Only split where the next command cannot run after a failed test.
 CHAIN = re.compile(
@@ -33,7 +37,8 @@ CHAIN = re.compile(
 TEST = re.compile(
     r'(?:^|&&|\n|;)\s*(?:[\w]+=\S+\s+)*(?:(?:uv run|poetry run|npx|bunx|env)\s+)?'
     r'(?:pytest|(?:python[\d.]*|py)(?:\.exe)?\s+(?:-[BEsu]\s+)*(?:-m\s+(?:(?P<unittest>unittest)|pytest)'
-    r'|(?:\S*[/\\])?scripts[/\\](?P<workflow>test_workflow|run_and_monitor)\.py|\S*test\S*\.py)'
+    r'|(?:\S*[/\\])?scripts[/\\](?P<workflow>test_workflow|run_and_monitor)\.py'
+    r'|(?:\S*[/\\])?check_(?P<checker>behavior|review|permissions)\.py|\S*test\S*\.py)'
     r'|(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?test(?:\:[\w-]+)?|node\s+--test|jest|vitest'
     r'|(?:cargo|go|dotnet|swift|flutter|dart|make|mix|deno)\s+test|rspec|phpunit|ctest|tox|nox'
     r'|(?:\.?[/\\])?(?:mvnw?|gradlew?)(?:\.(?:bat|cmd))?\s+(?:-\S+\s+)*(?::[\w:-]+:)?test\w*)'
@@ -63,15 +68,56 @@ def test_steps(command):
         elif match['workflow']:
             run = match['workflow'].lower() == 'run_and_monitor' or '--run' in part[match.end():].split()
             steps.append('WORKFLOW VERIFIED' if run else 'preflight')
-        elif match[0].replace('\\','/').endswith('tests/check_behavior.py'):
-            args = part[match.end():].split()
-            if args and args[0] in ('codex','claude') and args[1:] in ([],['--files']):
-                steps.append(args[0]+(' filesystem' if '--files' in args else ' decisions'))
-            else:
-                steps.append(None)
+        elif match['checker']:
+            steps.append(checker_step(match['checker'].lower(), part[match.end():].split()))
         else:
             steps.append('other')
     return steps
+
+
+def checker_step(checker, args):
+    if args and args[0].startswith('--'):
+        args = args[-1:] + args[:-1]
+    if not args or args[0] not in ('codex','claude'):
+        return None
+    client, options = args[0], args[1:]
+    if checker == 'permissions':
+        return client+' permissions' if not options else None
+    if checker == 'review':
+        if options == ['--files'] and client == 'claude':
+            return 'claude reviewers files'
+        return client+' reviewers excerpts' if not options else None
+    if options == ['--files']:
+        return client+' filesystem'
+    if not options or options == ['--rounds','1']:
+        return client+' decisions'
+    if len(options)==2 and options[0]=='--rounds' and re.fullmatch(r'[1-9]\d{0,8}', options[1]):
+        return f'{client} decisions ({options[1]} rounds)'
+    return None
+
+
+def review_status(steps, output):
+    """Pair the two scores. A CLI exit or a reviewer line alone is insufficient."""
+    expected = [s for s in steps if s and ' reviewers ' in s]
+    if not expected:
+        return None
+    scores = list(REVIEW.finditer(output))
+    if any(m[3] != m[4] for m in scores):
+        return 'failed'
+    if len(scores) % 2:
+        return 'unknown'
+    seen = []
+    for a, b in zip(scores[::2], scores[1::2]):
+        if (not a[1] or a[5] or a[1] != b[2] or not b[5] or a[4]!='8' or b[4]!='3'):
+            return 'unknown'
+        seen.append(b[2]+' reviewers '+b[5])
+    if seen and seen != expected[-len(seen):]:
+        return 'unknown'
+    if steps[-1] in expected:
+        if not seen or seen.count(steps[-1]) != expected.count(steps[-1]) or scores[-1].end()!=len(output):
+            return 'unknown'
+        return 'passed'
+    return None
 
 
 def test_status(engine, event, steps):
@@ -99,24 +145,34 @@ def test_status(engine, event, steps):
     output = re.sub(r'\x1b\[[0-9;]*m','',output).rstrip()
     if (code is not None and str(code) != '0') or FAILURE.search(output):
         return 'failed'
-    scores = [m for m in SCORE.finditer(output) if m[1] in steps]
+    scores = [m for m in SCORE.finditer(output) if m['label'] in steps]
     if ('WORKFLOW VERIFIED' in steps or 'preflight' in steps) and re.search(r'^WORKFLOW FAILED:',output,re.M):
         return 'failed'
     if any(step and step.startswith(('codex ', 'claude ')) for step in steps) and BEHAVIOR_ERROR.search(output):
         return 'failed'
-    if any(m[2] != m[3] for m in scores):
+    if any(m['passed'] != m['total'] for m in scores):
         return 'failed'
-    if None in steps or INCOMPLETE.search(output) or any(not m[3].strip('0') for m in scores):
+    review = review_status(steps, output)
+    if review == 'failed':
+        return 'failed'
+    for m in scores:
+        if m['rounds'] and m['total'] != str(34 * int(m['rounds'])):
+            return 'unknown'
+        if m['label'].endswith(' permissions') and m['total'] != '12':
+            return 'unknown'
+    if None in steps or INCOMPLETE.search(output) or any(not m['total'].strip('0') for m in scores):
         return 'unknown'
     if 'preflight' in steps:
         if steps == ['preflight'] and re.search(r'^PREFLIGHT ONLY: [1-9]\d* nodes, no job submitted\Z',output,re.M):
             return 'preflight'
         return 'unknown'
+    if review:
+        return review
     # A client can send only the last chunk. Its summary must identify the last
     # step. Repeated identical summary formats need distinct completion lines.
     last = steps[-1]
     if last not in ('unittest', 'other'):
-        matches = [m for m in scores if m[1] == last]
+        matches = [m for m in scores if m['label'] == last]
     elif code is not None:
         return 'passed'
     elif last == 'unittest':

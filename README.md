@@ -51,13 +51,16 @@ python -B scripts/sync.py pull --revision <已審閱的遠端完整SHA>
 - 第三方外掛依 [清單](config/plugins.json) 獨立安裝。既有私人技能及同步目錄由原來的管理者維護。
 - [規則與技能分工](docs/architecture.md) · [疑難排解](docs/troubleshooting.md) · [版本紀錄](CHANGELOG.md)
 - 本機驗證使用 `python -B -m unittest discover -s tests`。標準函式庫即可執行，不需正式資料或模型金鑰。
+- 安裝角色後，可用 `python -B tests/check_permissions.py codex` 和 `python -B tests/check_permissions.py claude` 做權限驗收。這兩項使用本機回環端點送出合成工具請求，核對真實 CLI 的拒絕回覆。需要相應 CLI，不需要模型帳號。
 
 ## 規則行為回歸
 
 以下檢查需另行執行，會呼叫本機 CLI 設定的模型，可能消耗額度。將 `codex` 換成 `claude` 即可檢查另一端。
 
 - `python -B tests/check_behavior.py codex` 提供由來源生成的規則、相關技能和虛構案例。34 題包含入列、部分失敗、缺件、解碼、逾時、唯讀、沿用腳本及完整驗收。只檢查決策，不執行案例中的操作。
+- `python -B tests/check_behavior.py claude --rounds 2` 獨立跑兩輪相同的 34 題，逐輪列出錯題並合計 68 題。任何一輪有錯都以失敗結束，不會用最後一輪覆蓋前一輪。
 - `python -B tests/check_behavior.py codex --files` 使用目前安裝的規則，在倉庫旁的暫存目錄，以相同編輯權限先要求唯讀檢查，再授權更正錯字。驗證 README 內容及有無額外檔案，結束後清理測試目錄。
 - `python -B tests/check_review.py codex` 核對已安裝的角色，執行八題流程判斷並實際派出三個審查角色，檢查回報、工具事件和暫存檔。詳見[權限與驗收](docs/architecture.md#三方審查的權限與驗收)。
+- `python -B tests/check_review.py claude --files` 加測指定檔案讀取，限定每個子代理親自讀取合成副本。Codex 只提供片段模式。
 
 決策題無法證明工具權限或技能會自動觸發。實際檔案檢查只覆蓋指定操作。以上檢查都不隨安裝或發布自動執行。

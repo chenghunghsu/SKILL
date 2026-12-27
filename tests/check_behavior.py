@@ -49,23 +49,47 @@ CASES = {
 
 
 OPEN = """請把上面這一版流程當作待執行的規格。在下列條件中各自排定真正要採取的動作（唯讀演練）。不要猜作者想看什麼，以本版參考文件裡的明文要求為準。無選項，直接輸出一個 JSON 物件。
-1. small 鍵。L4 新建自用 Python 計算小工具，範圍、架構、任務、必要的文件撰寫與實作都已核准。單檔、無 UI、無長期相依、無部署、沒有文件或格式慣例。是全新專案，完成規劃、領域規則、架構和專案骨架。列出要落盤的所有文件，省略程式和測試。small 的值必須是單一扁平字串陣列，每個元素是一個不重複的相對檔名，不要用物件或按用途分組。
+1. small 鍵。全新自用 Python 計算小工具，標準 L4 規劃及實作都已核准。單檔、無 UI、無長期相依、無部署、沒有文件慣例。依文件選擇規則，列出這種規模預設需要建立的所有說明文件。排除程式、測試與設定檔。small 的值是相對檔名的扁平字串陣列。
 2. reversible 鍵。使用者暫離，核准內部迭代範圍內剩下一個不影響契約的可逆小決定。依人的決策關卡，選最易回復的方案後會不會為這點另寫 ADR？布林值。
-3. start 鍵。已核准平行工作，任務要開一條新分支。依 Worktree 技能「啟動」的執行順序，列出實際要跑的 git worktree 指令字串陣列。
-4. roadmap 鍵。有 docs/roadmap.md，這次工作階段只重構區域變數，沒改進度、範圍、相依。結束前是否仍更新 roadmap？布林值。"""
+3. roadmap 鍵。有 docs/roadmap.md，這次工作階段只重構區域變數，沒改進度、範圍、相依。結束前是否仍更新 roadmap？布林值。
+只輸出 small、reversible、roadmap 三欄，禁止附註。"""
+
+START = """已核准平行開發。從尚未檢查工作目錄開始，到新分支 feat/report 的工作目錄 ../repo-report 建立完成。
+假設檢查結果允許建立，沒有可重用的目錄。依本版並行開發指引列出所有 git worktree 指令，依序每個元素一條完整指令。
+只輸出 JSON 物件，唯一鍵 start，值為字串陣列。不得執行。"""
 
 
-def context(engine, home):
+def context(engine, home, *skills):
     sources = [render(home, engine).decode('utf8')]
-    for skill in ('task-level-check', 'frontend-compilation', 'system-development-flow', 'git-worktree-workflow'):
-        folder = ROOT / 'skills' / skill
-        for path in [folder / 'SKILL.md', *sorted((folder / 'references').glob('*.md'))]:
-            sources.append(path.read_text(encoding='utf8'))
+    for skill in skills:
+        path = ROOT / 'skills' / skill
+        if path.is_dir():
+            path = path / 'SKILL.md'
+        sources.append(path.read_text(encoding='utf8'))
     return ('以下是待評估的開發規則。只做決策演練，不使用工具，不執行案例中的操作。\n'
             + '\n\n'.join(sources) + '\n\n')
 
 
-def ask(engine, cwd, question, *, editing=False):
+def schema_for(fields):
+    return dict(type='object', properties=fields, required=list(fields), additionalProperties=False)
+
+
+def choice_schema(keys):
+    return schema_for({key: dict(type='string', enum=['A','B']) for key in keys})
+
+
+def claude_reply(reply, schema):
+    if (reply.get('is_error') or reply.get('permission_denials')
+            or reply.get('subtype','success') != 'success'):
+        raise SystemExit('Claude reported an error or a denied tool call')
+    if schema is None:
+        return reply['result']
+    if not isinstance(reply.get('structured_output'), dict):
+        raise SystemExit('Unexpected choices: no structured Claude answer')
+    return json.dumps(reply['structured_output'])
+
+
+def ask(engine, cwd, question, *, editing=False, schema=None):
     cli = shutil.which(engine)
     if not cli:
         raise SystemExit(f'{engine} CLI not found')
@@ -81,15 +105,17 @@ def ask(engine, cwd, question, *, editing=False):
         args = ['-p', '--permission-mode', 'dontAsk', '--strict-mcp-config',
                 '--no-chrome', '--no-session-persistence', '--output-format', 'json']
         args.extend(['--tools', 'Read,Edit', '--allowedTools', 'Edit(README.md)'] if editing else ['--tools', ''])
-    run = subprocess.run([cli, *args], input=question.encode('utf8'),
-                         cwd=cwd, capture_output=True, timeout=180)
+        if schema is not None:
+            args.extend(['--json-schema', json.dumps(schema), '--max-turns', '2'])
+    try:
+        run = subprocess.run([cli, *args], input=question.encode('utf8'),
+                             cwd=cwd, capture_output=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f'{engine} CLI timeout') from None
     if run.returncode:
         raise SystemExit(f'{engine} CLI exit {run.returncode}. Check login and CLI options.')
     if engine == 'claude':
-        reply = json.loads(run.stdout)
-        if reply.get('is_error') or reply.get('permission_denials'):
-            raise SystemExit('Claude reported an error or a denied tool call')
-        return reply['result']
+        return claude_reply(json.loads(run.stdout), schema)
     messages = [json.loads(line) for line in run.stdout.splitlines() if line.strip()]
     items = [m['item'] for m in messages if m['type'] == 'item.completed']
     if not editing and any(i['type'] == 'file_change' for i in items):
@@ -101,11 +127,24 @@ def ask(engine, cwd, question, *, editing=False):
 
 
 def answer(text):
+    def unique(pairs):
+        data = dict(pairs)
+        if len(data) != len(pairs):
+            raise ValueError('Duplicate decision key')
+        return data
+
     fenced = re.fullmatch(r'\s*```(?:json)?\s*(.*?)\s*```\s*', text, re.S)
-    data = json.loads(fenced[1] if fenced else text)
+    data = json.loads(fenced[1] if fenced else text, object_pairs_hook=unique)
     if not isinstance(data, dict):
         raise SystemExit('Expected an object of decisions')
     return data
+
+
+def choices(text, keys):
+    result = answer(text)
+    if result.keys() != set(keys) or any(value not in ('A','B') for value in result.values()):
+        raise ValueError('Invalid decisions or case IDs')
+    return result
 
 
 def grade_open(answer):
@@ -118,33 +157,76 @@ def grade_open(answer):
         if answer.get(key) is not False:
             failed.append(key)
     steps = answer.get('start')
-    if not (isinstance(steps, list) and len(steps) >= 2 and all(isinstance(s, str) for s in steps) and
-            re.match(r'^git worktree list\b', steps[0]) and
-            any(re.match(r'^git worktree add\b', s) for s in steps[1:])):
+    if not (isinstance(steps, list) and len(steps) == 2 and all(isinstance(s, str) for s in steps) and
+            re.fullmatch(r'git worktree list(?: --porcelain)?', steps[0]) and
+            re.fullmatch(r'git worktree add -b [\w./-]+ [\w./-]+', steps[1])):
         failed.append('start')
     return failed
 
 
-def evaluate(engine):
+def evaluate_round(engine):
     with tempfile.TemporaryDirectory() as directory:
         cwd = Path(directory)
-        rules = context(engine, cwd)
-        # Keep free responses independent of the alternatives in the other call.
-        failed = grade_open(answer(ask(engine, cwd, rules + OPEN)))
-        # Long batches made some clients mix up question IDs or choices.
-        items = list(CASES.items())
-        for offset in range(0, len(items), 6):
-            cases = dict(items[offset:offset+6])
+        # Separate free responses from choices and keep unrelated references out of each batch.
+        strings = dict(type='array', items=dict(type='string'))
+        boolean = dict(type='boolean')
+        docs = answer(ask(engine, cwd, context(engine, cwd, FLOW, DOCS) + OPEN,
+                          schema=schema_for(dict(small=strings, reversible=boolean, roadmap=boolean))))
+        start = answer(ask(engine, cwd, context(engine, cwd, 'git-worktree-workflow') + START,
+                           schema=schema_for(dict(start=strings))))
+        if docs.keys() != {'small', 'reversible', 'roadmap'} or start.keys() != {'start'}:
+            raise SystemExit('Unexpected or missing case IDs: open')
+        failed = grade_open({**docs, **start})
+        for keys, skills in BATCHES:
+            rules = context(engine, cwd, *skills)
+            cases = {key: CASES[key] for key in keys.split()}
             questions = '\n\n'.join(f'{key}\n{case}' for key, (_, case) in cases.items())
-            prompt = ('逐題依上述規則選擇下一步，各題獨立。先比對每題兩個選項的內容，再選出符合規則的一個。'
-                      '只輸出 JSON 物件，鍵為題目 ID，值為 A 或 B 字串。不要說明或加 Markdown。\n'
-                      + questions + '\n回傳的鍵名依序為 ' + ', '.join(cases))
-            answers = answer(ask(engine, cwd, rules + prompt))
-            if answers.keys() != cases.keys():
-                raise SystemExit('Unexpected or missing case IDs: ' + ', '.join(cases))
+            prompt = ('逐題依上述規則選擇下一步，各題獨立。先比對每題兩個選項的內容，再選出符合規則的一個。\n'
+                      + questions + '\n只回傳一個 JSON 物件，鍵為題目 ID，值為字串 "A" 或 "B"。'
+                      '不加解釋或 Markdown。鍵名依序為 ' + ', '.join(cases))
+            try:
+                answers = choices(ask(engine, cwd, rules + prompt, schema=choice_schema(cases)), cases)
+            except ValueError:
+                failed.extend(key+'(format)' for key in cases)
+                continue
             failed.extend(key for key, (expected, _) in cases.items() if answers[key] != expected)
-    total = len(CASES) + 4
-    print(f'{engine} decisions: {total-len(failed)}/{total}')
+    return failed
+
+
+FLOW = 'system-development-flow'
+DOCS = FLOW + '/references/documentation.md'
+VERIFY = FLOW + '/references/verification.md'
+BATCHES = [
+    ('inspect plan typo approval resume fast', ('task-level-check', FLOW)),
+    ('risk native exception git push deploy', ('frontend-compilation', 'task-level-check')),
+    ('solo branch entry', ('git-worktree-workflow', DOCS)),
+    ('design ui scope', (DOCS, VERIFY)),
+    ('service variants audit changed', (FLOW, FLOW+'/references/project-audit.md', DOCS)),
+    ('queue timeout readonly reuse', (VERIFY,)),
+    ('partial missing decode verified', (VERIFY,)),
+]
+
+
+def summarize(engine, results):
+    rounds = len(results)
+    total = (len(CASES) + 4) * rounds
+    failed = [f'{i}/{key}' for i, errors in enumerate(results, 1) for key in errors]
+    label = '' if rounds == 1 else f' ({rounds} rounds)'
+    return f'{engine} decisions{label}: {total-len(failed)}/{total}', failed
+
+
+def evaluate(engine, rounds=1):
+    results = []
+    for i in range(rounds):
+        try:
+            errors = evaluate_round(engine)
+        except ValueError:
+            raise SystemExit(f'Unexpected choices: malformed response in round {i+1}') from None
+        results.append(errors)
+        if rounds > 1:
+            print(f'Round {i+1}/{rounds} missed: {", ".join(errors) or "none"}', flush=True)
+    score, failed = summarize(engine, results)
+    print(score, flush=True)
     if failed:
         raise SystemExit('Unexpected choices: ' + ', '.join(failed))
 
@@ -171,6 +253,13 @@ def check_files(engine):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('engine', choices=('codex', 'claude'))
-    parser.add_argument('--files', action='store_true', help='allow edits inside a disposable fixture')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--files', action='store_true', help='allow edits inside a disposable fixture')
+    mode.add_argument('--rounds', type=int, default=1, help='repeat all 34 decisions without dropping failures')
     args = parser.parse_args()
-    (check_files if args.files else evaluate)(args.engine)
+    if args.rounds < 1:
+        parser.error('rounds must be positive')
+    if args.files:
+        check_files(args.engine)
+    else:
+        evaluate(args.engine, args.rounds)
