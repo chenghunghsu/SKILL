@@ -58,5 +58,6 @@ python -B scripts/sync.py pull --revision <已審閱的遠端完整SHA>
 
 - `python -B tests/check_behavior.py codex` 提供由來源生成的規則、相關技能和虛構案例。34 題包含入列、部分失敗、缺件、解碼、逾時、唯讀、沿用腳本及完整驗收。只檢查決策，不執行案例中的操作。
 - `python -B tests/check_behavior.py codex --files` 使用目前安裝的規則，在倉庫旁的暫存目錄，以相同編輯權限先要求唯讀檢查，再授權更正錯字。驗證 README 內容及有無額外檔案，結束後清理測試目錄。
+- `python -B tests/check_review.py codex` 核對已安裝的角色，執行八題流程判斷並實際派出三個審查角色，檢查回報、工具事件和暫存檔。詳見[權限與驗收](docs/architecture.md#三方審查的權限與驗收)。
 
-決策題無法證明工具權限或技能會自動觸發。實際檔案檢查也只覆蓋上述兩個操作。兩項檢查都不隨安裝或發布自動執行。
+決策題無法證明工具權限或技能會自動觸發。實際檔案檢查只覆蓋指定操作。以上檢查都不隨安裝或發布自動執行。

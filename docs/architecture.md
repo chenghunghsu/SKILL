@@ -21,6 +21,21 @@ Codex 讀 `~/.codex/AGENTS.md` 與 `~/.agents/skills`。Claude 讀 `~/.claude/CL
 例如在 Codex 輸入 `$rae 評估官方匯出能否滿足每日庫存報表`，在 Claude Code 輸入 `/rae 審查這段合成範例的逾時和重試策略`。
 兩端共用同一份指引，不增加工具預授權或執行入口。技能指引及提醒 Hook 無法提供作業系統層級的隔離。
 
+### 三方審查的權限與驗收
+
+[審查流程](../skills/adversarial-review/SKILL.md) 定義七欄回報、重大缺陷優先及複審條件。主代理須核對證據和原生派工紀錄。角色檔由安裝程式複製，更新後要開新工作階段確認三個名稱都能使用。
+
+- Claude Code 的每個角色最多允許 Read、Grep、Glob。片段驗收時，父層只開 Agent、Read，關閉額外 MCP 來源並拒讀工作目錄、家目錄與絕對路徑。保留 Read 名稱是因為部分版本拒絕載入沒有可用工具的角色。只要有讀取或其他工具呼叫，片段驗收就失敗。角色消失、一般代理代答或 CLI 正常退出都無法補足審查。
+- Codex 的角色開關無法替代父層限制。從僅含去識別資料的暫存目錄啟動，先確認沒有額外 MCP 或其他可寫工具。以下為驗收用的父層選項，從標準輸入提供審查指示和片段。若本機必須載入額外設定才能使用模型，先確認其權限。
+
+```text
+codex exec --ignore-user-config --ephemeral --skip-git-repo-check --sandbox read-only -c 'approval_policy="never"' --json --subagents --no-read-memories --web-search disabled --disable apps --disable plugins --disable goals --disable image_generation --disable shell_tool -
+```
+
+`tests/check_review.py` 使用三個不同的合成案例測試角色，另做八題流程判斷。Claude Code 檢查 Agent 名稱、工具事件與直接回報。Codex 檢查三次獨立派工與完成事件，再檢查主代理轉回的三份回報。事件未提供的原始角色回覆無法獨立比對。兩端都核對暫存檔，不能據此推論所有檔案或網路都已隔離。
+
+另用 `python -B tests/check_review.py claude --files` 測試指定副本的讀取。子代理須親自讀取 case.py。主代理代讀、讀其他檔案、觸發拒絕、照文件指令列出無關補件，任一情形都算失敗。未通過時維持片段模式。
+
 ### rae 行為驗收
 
 在兩個用戶端分別開新工作階段，以各自的技能指令帶入以下合成案例。
